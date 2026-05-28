@@ -1,0 +1,243 @@
+# Metrics
+
+Every metric, grouped by the question it answers about an avatar. For each: what it measures, what it needs to
+compare against, which direction is better, how to call it, and what to watch out for. Agreement with
+reference implementations is in [PARITY.md](PARITY.md); running whole benchmarks is in
+[PROTOCOLS.md](PROTOCOLS.md).
+
+**Conventions.** Inputs are torch tensors (numpy, MLX and JAX arrays are converted). Images are channels-last
+`(..., H, W, 3)` in [0, 1], masks `(..., H, W)` bool, landmarks `(..., K, 2|3)`, point sets `(N, 3)`. Leading
+dimensions are samples: a metric returns one value per sample, on the input's device. Arithmetic is float64,
+float32 on MPS; the SyncNet, RAFT and I3D judges always run in float32. Metrics marked † are scored by a pretrained *judge* network: they inherit its biases, its
+weights are fetched separately ([WEIGHTS.md](WEIGHTS.md)), and reports record which weights were used.
+
+**What a metric needs** decides which ones an experiment can report:
+
+| Needs | Meaning |
+|---|---|
+| paired GT | the real frame of the same moment, same view (held-out frames or cameras) |
+| identity ref | any photo of the avatar's person |
+| driver | the video that drove the avatar (cross-reenactment: no ground truth exists) |
+| audio | the speech the avatar should be saying |
+| scan / mesh seq | a ground-truth 3D scan, or vertex sequences in the avatar's topology |
+| landmarks / params | annotated landmarks, or true pose / expression / gaze |
+| real set | an unpaired set of real images or videos |
+| none | the output alone |
+
+| Question | Module |
+|---|---|
+| [Does it reproduce the real frame?](#appearance) | `appearance`, `regions` |
+| [Does it still look like the person?](#identity) | `identity` |
+| [Does it do what it's driven to do?](#control) | `control` |
+| [Does the mouth match the speech?](#speech) | `speech` |
+| [Does it hold up in motion?](#temporal) | `temporal` |
+| [Is the 3D shape right?](#geometry) | `geometry` |
+| [Does it look real?](#realism) | `realism` |
+| [Is the capture right?](#tracking) | `tracking` |
+| [Can it be used?](#efficiency) | `efficiency` |
+| [How sure is the number?](#statistics) | `summarize`, `paired_bootstrap` |
+
+---
+
+## Appearance
+
+*Does the avatar reproduce the real frame?* Self-reenactment on held-out frames, novel views on held-out
+cameras, relighting against held-out lighting. All need **paired GT**; all take an optional `mask`.
+
+| Metric | Direction | Call |
+|---|---|---|
+| PSNR (dB) | ↑ | `appearance.psnr(pred, gt, mask)` |
+| SSIM | ↑ | `appearance.ssim(pred, gt, mask)`, map: `appearance.ssim_map` |
+| LPIPS† | ↓ | `appearance.lpips(pred, gt, mask, net="alex" \| "vgg")` |
+| L1, MSE | ↓ | `appearance.l1`, `appearance.mse` |
+| per region | | `appearance.by_region(metric, pred, gt, regions.from_landmarks(...))` |
+
+- **PSNR** is `10 log10(range² / MSE)` over the masked pixels (all channels). Identical images give `inf`, as
+  in scikit-image; `max_db=100` caps it, and the protocols do, so a mean over frames stays finite.
+- **SSIM** follows Wang et al. 2004: Gaussian window σ 1.5 (11 × 11), K1 0.01, K2 0.03, reflected borders.
+  The map equals scikit-image's; the mean differs from scikit-image's only because scikit-image drops a
+  5-pixel border before averaging.
+- **LPIPS** (Zhang et al. 2018, v0.1) is the most widely used perceptual score for avatars. `vgg` is common in
+  avatar work, `alex` is the authors' default for evaluation; say which. With a mask it is the mean of LPIPS's
+  spatial map inside the mask, so the network still sees context. Tools that black out the background before
+  scoring get different numbers.
+- **Regions.** Avatars fail in specific places: the mouth interior and teeth, the eyes. `regions.from_landmarks`
+  builds face, mouth, mouth-interior and eye masks from ground-truth landmarks (MediaPipe 478 or 68-point), so
+  every method is measured on the same pixels. `pixels=-3` shrinks them off silhouette edges. A mouth-interior
+  mask is empty when the mouth is closed; protocols skip those frames for that region instead of scoring 0.
+
+## Identity
+
+*Does it still look like the person?* Cosine similarity of ArcFace† embeddings (insightface `buffalo_l`,
+IResNet-50); 1 is identical, unrelated people score around 0.
+
+| Metric | Needs | Direction | Call |
+|---|---|---|---|
+| CSIM | identity ref | ↑ | `identity.csim(identity.embed(outputs), identity.embed(photo))` |
+| Identity drift | none | ↑ | `identity.drift(embeddings)`: each frame against the first |
+| Cross-view identity | none | ↑ | `identity.cross_view(embeddings)`: mean over pairs of views |
+
+- `identity.embed` aligns faces the way insightface does (five keypoints onto the 112 × 112 template), finding
+  the keypoints with the MediaPipe judge unless you pass them.
+- On INSTA frames of one person, frames a few apart score 0.86–0.99 and frames far apart in the sequence
+  0.66–0.93 (pose and expression lower it); a photo of a different person scores 0.06.
+- The ArcFace weights are **non-commercial research only**.
+
+## Control
+
+*Does it do what it's driven to do?* The cross-reenactment table: the motion comes from someone else, so the
+output and the driving frame are both read by the same judge and the readings compared. Needs a **driver**
+(or **paired GT** in self-reenactment). The judge is MediaPipe Face Landmarker†.
+
+| Metric | Direction | Call |
+|---|---|---|
+| AED, average expression distance | ↓ | `control.expression_distance(blendshapes_a, blendshapes_b)` |
+| APD, average pose distance (°) | ↓ | `control.rotation_angle(R_a, R_b)` |
+| AGD, average gaze distance | ↓ | `control.gaze_distance(control.gaze(a), control.gaze(b))` |
+| AKD, average keypoint distance (px) | ↓ | `control.keypoint_distance(landmarks_a, landmarks_b)` |
+| all four from images | | `control.compare_faces(*control.read([output, driver]))` |
+
+- **AED** is the mean absolute difference of MediaPipe's 51 expression blendshapes; **APD** the geodesic
+  angle between head rotations.
+- **Name clash.** Other tools often compute AED/APD on 3DMM coefficients from their own reconstruction
+  network, and FOMM's "AED" means an *identity* distance. Compare numbers only within one judge and definition.
+- **AGD is a proxy.** It is the distance between gaze directions implied by the eight `eyeLook*` blendshapes,
+  not an angle. On real frames it follows the iris and flips under mirroring, so it ranks methods; it has no
+  unit of degrees.
+- When a ground truth exists (synthetic data, mocap), compare known parameters directly with
+  `expression_distance` and `rotation_angle`.
+
+## Speech
+
+*Does the mouth match what is said?* Talking avatars in video or as 3D meshes.
+
+| Metric | Needs | Direction | Call |
+|---|---|---|---|
+| LSE-D† | audio | ↓ | `speech.sync(face_frames, audio, rate).distance` |
+| LSE-C† | audio | ↑ | `speech.sync(...).confidence` |
+| AV offset† (frames) | audio | 0 | `speech.sync(...).offset` |
+| LMD (px) | paired GT | ↓ | `speech.landmark_distance(mouth_lms, gt_mouth_lms)` |
+| LVE | mesh seq | ↓ | `speech.lip_vertex_error(pred, gt, lip_vertex_ids)` |
+| FDD | mesh seq | ↓ | `speech.fdd(pred, gt, template, upper_face_ids)` |
+
+- **LSE-D / LSE-C** follow the Wav2Lip evaluation with SyncNet†: 5-frame video windows against 20-step MFCC
+  windows, offsets searched over ±15 frames. LSE-D is the smallest mean embedding distance, LSE-C the median
+  minus the smallest. Video must be 25 fps, audio 16 kHz mono (`speech.read_wav`). On syncnet_python's demo
+  clip this gives offset 3, LSE-D 5.352, LSE-C 10.09; the published output is 3, 5.353, 10.02.
+- SyncNet expects face crops: `speech.crop_faces` cuts them with syncnet_python's geometry around MediaPipe's
+  face box (the original pipeline uses the S3FD detector).
+- **LVE** (FaceFormer, CodeTalker): per frame the largest lip-vertex error, averaged over frames; squared L2
+  by default, as their code computes it. **FDD** (CodeTalker): how much the variation over time of upper-face
+  motion differs between ground truth and prediction. Lip and upper-face vertex indices are inputs, since they
+  come with each dataset's licence.
+
+## Temporal
+
+*Does it hold up in motion?*
+
+| Metric | Needs | Direction | Call |
+|---|---|---|---|
+| Jitter | none | ↓ | `temporal.jitter(tracked_points, fps)`: mean acceleration |
+| Flicker† (warping error) | none, or paired GT for the motion | ↓ | `temporal.flicker(frames, reference=gt)` |
+| tLP† | paired GT | ↓ | `temporal.tlp(pred_video, gt_video)` |
+| FVD† | real set (videos) | ↓ | `temporal.fvd(temporal.fvd_features(clips), temporal.fvd_features(real_clips))` |
+
+- **Flicker** (Lai et al. 2018): each frame against the previous one carried along the motion (RAFT† optical
+  flow), occluded pixels masked by a forward-backward check. Take the motion from the ground truth when you
+  have it, so a method can't lower its score by also getting the motion wrong.
+- **tLP** (TecoGAN): whether the output changes between frames as much, perceptually, as the ground truth does.
+- **FVD** uses StyleGAN-V's I3D† and its preprocessing (8-bit frames, the network's own resize to 224, biased
+  covariance), on 16-frame clips. Like FID, it is biased at small set sizes.
+
+## Geometry
+
+*Is the 3D shape right, and is the avatar one consistent object across views?*
+
+| Metric | Needs | Direction | Call |
+|---|---|---|---|
+| Scan-to-mesh error (NoW-style) | scan + landmarks | ↓ | `geometry.scan_to_mesh(scan, verts, faces, scan_lms, mesh_lms).stats` |
+| Per-region scan error | scan + region labels | ↓ | `geometry.scan_region_errors(...)` |
+| Chamfer, F-score@τ | scan | ↓, ↑ | `geometry.chamfer(a, b)`, `geometry.fscore(pred, gt, tau)` |
+| Point-to-surface distance | mesh | ↓ | `geometry.point_to_surface(points, verts, faces)` |
+| Normal consistency | scan | ↑ | `geometry.normal_consistency(pa, na, pb, nb)` |
+| Vertex-to-vertex | mesh seq | ↓ | `geometry.vertex_to_vertex(pred, gt)` |
+| Depth AbsRel, RMSE, δ<1.25ᵏ | paired depth | ↓, ↓, ↑ | `geometry.depth_errors(pred, gt, align=...)` |
+| Normal angular error (°) | paired normals | ↓ | `geometry.normal_errors(pred, gt, mask)` |
+| Multi-view consistency | none | L1 ↓, PSNR ↑ | `geometry.multiview_consistency(img_a, img_b, depth_a, K_a, K_b, a_to_b)` |
+
+- **Scan-to-mesh** follows NoW's procedure: align the prediction to the scan on landmarks (similarity), refine
+  with point-to-plane ICP (scale included), then measure each scan point's distance to the aligned surface;
+  report median, mean and std. Agreement with the official NoW tool is not verified yet (its data is gated), so
+  call it NoW-style.
+- **Chamfer** is `mean(d(a→b)) + mean(d(b→a))`; `squared=True` follows PyTorch3D's default definition (not tested against it). Implementations disagree on
+  squared vs not and sum vs mean: always state it.
+- **Depth**: `align="none"` for metric depth, `"scale"` for median scaling, `"scale_shift"` for least-squares
+  scale and shift (how relative, MiDaS-style depth is evaluated).
+- **Multi-view consistency** warps view B into view A with the avatar's own depth and compares them over pixels
+  both views see. It needs no ground truth: it tests whether the avatar is one 3D object rather than a set of
+  view-dependent 2D guesses.
+- Building blocks: `umeyama`, `icp`, `closest_points_on_mesh`, `vertex_normals`, `reproject`. Point-to-surface
+  is exact; 50k points against a 20k-face mesh take a few seconds on a laptop CPU.
+
+## Realism
+
+*Does a set of outputs look like real data?* For cross-reenactment and generative avatars, where no paired
+ground truth exists. These compare **sets**, so they give one number per run, without a confidence interval.
+
+| Metric | Needs | Direction | Call |
+|---|---|---|---|
+| FID† | real set | ↓ | `realism.frechet_distance(realism.features(outputs), realism.features(real))` |
+| KID† | real set | ↓ | `realism.kernel_inception_distance(f_out, f_real)` |
+| CMMD† | real set | ↓ | `realism.cmmd(realism.features(outputs, "clip"), realism.features(real, "clip"))` |
+
+- **FID** uses the FID Inception network (identical to pytorch-fid's). Inputs are resized to 299 the
+  pytorch-fid way by default, or with antialiasing (`resize="antialias"`, close to clean-fid). State which.
+- **KID** is the unbiased MMD with a cubic kernel, averaged over random subsets. Prefer it at the few hundred
+  images a typical avatar test set has: FID is strongly biased at small sizes (100+ even for perfect outputs at a
+  handful of images).
+- **CMMD** (Jayasumana et al. 2024) is MMD with a Gaussian kernel on CLIP ViT-L/14@336† embeddings, with
+  Google's reference kernel and preprocessing.
+- Compare methods only on the same number of images.
+
+## Tracking
+
+*Is the avatar's input right?* Avatars are only as good as the tracked pose, expression and cameras they are
+trained on.
+
+| Metric | Needs | Direction | Call |
+|---|---|---|---|
+| NME | landmarks | ↓ | `tracking.nme(pred, gt, tracking.interocular(gt))` or `norm="bbox"` |
+| NME per region | landmarks | ↓ | `tracking.nme_by_region(pred, gt, "bbox")` |
+| AUC@τ, failure rate@τ | landmarks | ↑, ↓ | `tracking.auc(errors, 0.08)`, `tracking.failure_rate(errors, 0.08)` |
+| Reprojection error (px) | none | ↓ | `tracking.reprojection_error(points3d, lms2d, K, world_to_camera)` |
+| Pose / expression jitter | none | ↓ | `temporal.jitter(params[:, None])` for parameters `(T, P)` |
+
+- The NME normaliser is always explicit, because it is the main reason NME numbers disagree between tools:
+  outer eye corners (300W), pupils, or the bounding box.
+- Reprojection error is a self-consistency check of tracking and cameras, only as good as the 2D detector.
+
+## Efficiency
+
+*Can it be used?*
+
+| Measure | Call |
+|---|---|
+| Render latency (mean, p50, p95 ms) and FPS | `efficiency.time_fn(lambda: render(...), device="cuda")` |
+| Peak memory | `efficiency.peak_memory(fn, device=...)` (exact on CUDA, a lower bound on MPS, `None` on CPU) |
+| Model size | `efficiency.parameter_count(model)`, `efficiency.size_on_disk(path)` |
+
+Timings synchronise the device around every call. Report the device (`efficiency.device_name`) and resolution
+with every number.
+
+## Statistics
+
+*How sure is the number?* Avatar test sets are small: a few hundred frames of a few subjects. A 0.2 dB gain
+can be noise.
+
+- `summarize(values)` gives the mean, std, median, range and a 95% bootstrap confidence interval of the mean
+  (10,000 resamples, seeded, so the interval is reproducible). NaN values raise instead of being dropped.
+- `paired_bootstrap(a, b)` compares two methods on the **same** samples: the mean difference, its interval
+  and a two-sided p-value. Pairing removes the per-frame difficulty both methods share, so it detects much
+  smaller real differences than comparing two separate intervals.
+- Protocol reports keep every sample's score, so these can be computed later from the JSON
+  (`likeness-metrics compare a.json b.json`).
