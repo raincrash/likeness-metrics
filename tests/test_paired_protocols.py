@@ -73,14 +73,11 @@ def test_control_metrics_on_real_frames(tmp_path, lpips_vgg):
     import shutil
     from pathlib import Path
 
-    from conftest import INSTA
+    from conftest import INSTA, needs_weights
     pytest.importorskip("mediapipe")
-    hub = Path.home() / ".cache" / "likeness-metrics" / "mediapipe-face-landmarker"
-    if not Path(INSTA).exists() or not hub.exists():
-        pytest.skip("INSTA frames or MediaPipe weights not on this machine")
-    (tmp_path / "weights" / "mediapipe-face-landmarker").mkdir(parents=True, exist_ok=True)
-    for f in hub.iterdir():  # the lpips_vgg fixture points the weights cache at tmp_path
-        shutil.copy(f, tmp_path / "weights" / "mediapipe-face-landmarker" / f.name)
+    needs_weights("mediapipe-face-landmarker")
+    if not Path(INSTA).exists():
+        pytest.skip("INSTA frames not on this machine")
     gt, ren = tmp_path / "gt", tmp_path / "ren"
     gt.mkdir()
     ren.mkdir()

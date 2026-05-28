@@ -10,6 +10,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --python ${{ matrix.python }}
+      - run: uv sync --python ${{ matrix.python }} --all-extras
+      # Judge weights for the parity tests, cached between runs (about 1.8 GB). Only permissively licensed ones:
+      # ArcFace (non-commercial) and SyncNet (terms unstated) are left out, so their tests skip here.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/likeness-metrics
+          key: judge-weights-${{ hashFiles('src/likeness_metrics/weights.py') }}
+      - name: Fetch judge weights (verified against pinned checksums; cached files are reused)
+        run: >-
+          uv run likeness-metrics weights fetch --accept-licence
+          inception-fid clip-vit-l-14-336 alexnet lpips-alex vgg16 lpips-vgg raft-large i3d-fvd
+          mediapipe-face-landmarker
       - run: uv run ruff check
-      - run: uv run pytest
+      - run: uv run pytest -rs

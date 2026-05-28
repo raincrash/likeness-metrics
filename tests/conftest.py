@@ -19,25 +19,12 @@ def tol(device: torch.device) -> float:
 
 
 @pytest.fixture
-def lpips_vgg(tmp_path, monkeypatch):
-    """LPIPS (vgg) weights imported from local copies into a temporary cache; skips if they aren't on disk."""
-    from pathlib import Path
-
-    from likeness_metrics import weights
+def lpips_vgg():
+    """LPIPS (vgg) weights in the weights cache (``likeness-metrics weights fetch vgg16 lpips-vgg``)."""
     from likeness_metrics.judges import lpips as judge
 
-    hub = Path(torch.hub.get_dir()) / "checkpoints" / "vgg16-397923af.pth"
-    try:
-        import lpips as ref
-        lin = Path(ref.__file__).parent / "weights" / "v0.1" / "vgg.pth"
-    except ImportError:
-        lin = None
-    if not hub.exists() or lin is None:
-        pytest.skip("VGG16 / LPIPS weights not available locally")
-    monkeypatch.setenv("LIKENESS_METRICS_HOME", str(tmp_path / "weights"))
+    needs_weights("vgg16", "lpips-vgg")
     judge.load.cache_clear()
-    weights.fetch("vgg16", accept_licence=True, source=hub)
-    weights.fetch("lpips-vgg", accept_licence=True, source=lin)
     yield
     judge.load.cache_clear()
 

@@ -1,18 +1,15 @@
-"""LPIPS parity with the reference ``lpips`` package. Offline: the random-backbone test needs no downloads, and
-the pretrained test uses VGG16 only if it is already in the torch hub cache."""
+"""LPIPS parity with the reference ``lpips`` package: with random backbones (always) and with the fetched
+pretrained torchvision backbones (when they are in the weights cache)."""
 
-from pathlib import Path
 
 import lpips as ref_lpips
 import numpy as np
 import pytest
 import torch
+from conftest import needs_weights
 
 from likeness_metrics import appearance, weights
 from likeness_metrics.judges import lpips as judge
-
-LIN_DIR = Path(ref_lpips.__file__).parent / "weights" / "v0.1"
-HUB_VGG = Path(torch.hub.get_dir()) / "checkpoints" / "vgg16-397923af.pth"
 
 
 def reference(net: str, pretrained_backbone: bool) -> ref_lpips.LPIPS:
@@ -45,14 +42,20 @@ def test_matches_package_with_same_weights(net):
                                    want_map.eval()(a, b, normalize=True)[:, 0].numpy(), rtol=1e-5, atol=1e-7)
 
 
-@pytest.mark.skipif(not HUB_VGG.exists(), reason="VGG16 not in the torch hub cache")
-def test_pretrained_vgg_through_metric(tmp_path, monkeypatch):
-    monkeypatch.setenv("LIKENESS_METRICS_HOME", str(tmp_path))
+def pretrained_reference(net: str, spatial: bool = False) -> ref_lpips.LPIPS:
+    """The lpips package's model with its own linear layers and the fetched torchvision backbone (no download)."""
+    ref = ref_lpips.LPIPS(net=net, pnet_rand=True, spatial=spatial, verbose=False).eval()
+    tv = torch.load(weights.path({"alex": "alexnet", "vgg": "vgg16"}[net]), map_location="cpu", weights_only=True)
+    for name, t in ref.net.state_dict().items():  # net.sliceK.IDX.* <- torchvision features.IDX.*
+        t.copy_(tv["features." + name.split(".", 1)[1]])
+    return ref
+
+
+def test_pretrained_vgg_through_metric():
+    needs_weights("vgg16", "lpips-vgg")
     judge.load.cache_clear()
-    weights.fetch("vgg16", accept_licence=True, source=HUB_VGG)
-    weights.fetch("lpips-vgg", accept_licence=True, source=LIN_DIR / "vgg.pth")
     a, b = images(n=3)
-    want = reference("vgg", pretrained_backbone=True)(a, b, normalize=True).flatten().detach()
+    want = pretrained_reference("vgg")(a, b, normalize=True).flatten().detach()
     hwc = lambda x: x.permute(0, 2, 3, 1).double()  # noqa: E731
     got = appearance.lpips(hwc(a), hwc(b), net="vgg")
     assert got.shape == (3,) and got.dtype == torch.float64
@@ -61,8 +64,7 @@ def test_pretrained_vgg_through_metric(tmp_path, monkeypatch):
     mask = torch.zeros(64, 48, dtype=torch.bool)
     mask[10:40, 8:30] = True
     region = appearance.lpips(hwc(a), hwc(b), mask=mask, net="vgg")
-    full_map = reference("vgg", True).__class__(net="vgg", spatial=True, verbose=False).eval()
-    want_region = full_map(a, b, normalize=True)[:, 0][:, mask].mean(-1).detach()
+    want_region = pretrained_reference("vgg", spatial=True)(a, b, normalize=True)[:, 0][:, mask].mean(-1).detach()
     np.testing.assert_allclose(region.numpy(), want_region.numpy(), rtol=1e-4)
 
     x = hwc(a).requires_grad_()
@@ -72,15 +74,10 @@ def test_pretrained_vgg_through_metric(tmp_path, monkeypatch):
 
 
 def test_pretrained_alex_matches_package():
-    from conftest import needs_weights
     needs_weights("alexnet", "lpips-alex")
-    ref = reference("alex", pretrained_backbone=False)  # package's linear layers; backbone filled in below
-    tv = torch.load(weights.path("alexnet"), map_location="cpu", weights_only=True)
-    for name, t in ref.net.state_dict().items():  # net.sliceK.IDX.* <- torchvision features.IDX.*
-        t.copy_(tv["features." + name.split(".", 1)[1]])
     judge.load.cache_clear()
     a, b = images(n=2)
-    want = ref(a, b, normalize=True).flatten().detach()
+    want = pretrained_reference("alex")(a, b, normalize=True).flatten().detach()
     got = appearance.lpips(a.permute(0, 2, 3, 1).double(), b.permute(0, 2, 3, 1).double(), net="alex")
     np.testing.assert_allclose(got.numpy(), want.numpy(), rtol=1e-4)
     judge.load.cache_clear()
