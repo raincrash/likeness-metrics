@@ -38,6 +38,9 @@ arcface = [
 ]
 flow = [
     "torchvision>=0.17",
+    # torchvision's compiled ops only work with the torch they were built for, and its metadata doesn't pin
+    # it: 0.29 is built for torch 2.14 and nothing newer exists yet. Lift when torchvision 0.30 ships.
+    "torch<2.15",
 ]
 
 [build-system]
@@ -45,8 +48,13 @@ requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
 
 # CPU-only torch on Linux (CI): the default wheel pulls in CUDA. Affects development installs only.
+[tool.uv]
+# The dev group pulls torchvision in through lpips (parity tests): same pairing as the flow extra.
+constraint-dependencies = ["torch<2.15"]
+
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
