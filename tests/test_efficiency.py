@@ -1,6 +1,5 @@
 import time
 
-import pytest
 import torch
 
 from likeness_metrics import efficiency
@@ -11,7 +10,7 @@ def test_time_fn(device):
     t = efficiency.time_fn(lambda: x @ x, device=device, warmup=2, iters=20)
     assert t.n == 20 and 0 < t.min_ms <= t.p50_ms <= t.p95_ms and t.fps > 0 and t.device
     slow = efficiency.time_fn(lambda: time.sleep(0.005), warmup=0, iters=5)
-    assert slow.p50_ms == pytest.approx(5, abs=4)
+    assert 4.5 <= slow.p50_ms < 100  # sleeps overshoot on loaded machines (20 ms on CI's macOS runners)
 
 
 def test_memory_and_size(device, tmp_path):
