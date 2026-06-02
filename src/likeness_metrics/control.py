@@ -6,6 +6,8 @@ frame are both read by the same judge tracker and its readings compared:
 - AED, average expression distance: mean absolute difference of expression coefficients.
 - APD, average pose distance: angle in degrees between the two head rotations.
 - AKD, average keypoint distance: mean distance in pixels between corresponding landmarks.
+- Landmark adherence: NME between the output's and the driver's MediaPipe landmarks after a similarity fit,
+  normalised by the driver's outer-eye-corner distance (``landmark_adherence``), overall or per region.
 - AGD, average gaze distance: distance between the two gaze directions MediaPipe's eye blendshapes imply
   (``gaze``). A proxy: blendshape scores, not angles, so it ranks methods but has no unit of degrees.
 
@@ -45,6 +47,56 @@ def keypoint_distance(a, b) -> torch.Tensor:
     """Mean Euclidean distance between corresponding keypoints ``(..., K, D)``, in their units (AKD)."""
     p, g = pair(a, b)
     return torch.linalg.vector_norm(p - g, dim=-1).mean(dim=-1)
+
+
+def _fit(src: torch.Tensor, dst: torch.Tensor, align: str) -> torch.Tensor:
+    from .geometry import umeyama  # noqa: PLC0415
+
+    if align == "none":
+        return src
+    if align != "similarity":
+        raise ValueError(f"align must be 'similarity' or 'none', not {align!r}")
+    return umeyama(src, dst).apply(src)
+
+
+def landmark_adherence(output, driver, *, output_neutral=None, driver_neutral=None, align: str = "similarity",
+                       scheme: str = "mediapipe", regions: dict[str, list[int]] | None = None):
+    """How closely the output's landmarks follow the driver's: NME ``(...)``, or a dict of NMEs per region.
+
+    ``output``, ``driver``: 2D landmarks ``(..., K, 2)`` from the same judge (MediaPipe's 478, or ``scheme="68"``).
+    With ``align="similarity"`` the output is first fitted onto the driver (least squares over all landmarks:
+    scale, rotation, translation), so framing and head size don't count, only shape and expression; the error
+    is the mean point distance divided by the driver's outer-eye-corner distance (multiply by 100 for %).
+
+    Across identities the faces' own shapes differ, so even a perfect reenactment scores above 0. Passing each
+    face's neutral frame (``output_neutral``, ``driver_neutral``, ``(K, 2)`` or one per sample) compares
+    *displacements* from neutral instead: each face is fitted onto its own neutral frame and the motion
+    vectors (in units of that face's eye-corner distance) are compared. ``regions``: name -> landmark indices,
+    e.g. ``tracking.REGIONS_MEDIAPIPE``, for one score per region (the normaliser stays the whole face's).
+    """
+    from .regions import OUTER_EYE_CORNERS  # noqa: PLC0415
+
+    o, d = pair(output, driver)
+    o, d = o[..., :2], d[..., :2]
+    left, right = OUTER_EYE_CORNERS[scheme]
+
+    def eyes(x: torch.Tensor) -> torch.Tensor:
+        return torch.linalg.vector_norm(x[..., right, :] - x[..., left, :], dim=-1)
+
+    if (output_neutral is None) != (driver_neutral is None):
+        raise ValueError("pass both neutral frames or neither")
+    if output_neutral is None:
+        diff = (_fit(o, d, align) - d) / eyes(d)[..., None, None]
+    else:
+        on = astensor(output_neutral, device=o.device, dtype=o.dtype)[..., :2].expand_as(o)
+        dn = astensor(driver_neutral, device=o.device, dtype=o.dtype)[..., :2].expand_as(d)
+        motion_o = (_fit(o, on, align) - on) / eyes(on)[..., None, None]
+        motion_d = (_fit(d, dn, align) - dn) / eyes(dn)[..., None, None]
+        diff = motion_o - motion_d
+    err = torch.linalg.vector_norm(diff, dim=-1)
+    if regions is None:
+        return err.mean(dim=-1)
+    return {name: err[..., idx].mean(dim=-1) for name, idx in regions.items()}
 
 
 def gaze(blendshapes) -> torch.Tensor:

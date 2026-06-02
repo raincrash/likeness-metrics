@@ -1,8 +1,9 @@
-"""MediaPipe Face Landmarker as a judge: 478 landmarks, 52 blendshape scores and head pose per image.
+"""MediaPipe as a judge. Face Landmarker: 478 landmarks, 52 blendshape scores and head pose per image. Hand
+Landmarker: 21 landmarks and handedness per hand.
 
 Runs the ``mediapipe`` package (``pip install likeness-metrics[mediapipe]``) in IMAGE mode, so every frame is
 judged on its own: no temporal smoothing that would favour one method's motion over another's. Weights:
-``likeness-metrics weights fetch mediapipe-face-landmarker``.
+``likeness-metrics weights fetch mediapipe-face-landmarker mediapipe-hand-landmarker``.
 """
 
 from __future__ import annotations
@@ -59,15 +60,20 @@ def _rotation(m: np.ndarray) -> torch.Tensor:
     return torch.from_numpy(r)
 
 
+def _tasks():
+    try:
+        import mediapipe as mp  # noqa: PLC0415
+        from mediapipe.tasks.python import BaseOptions, vision  # noqa: PLC0415
+    except ImportError as e:
+        raise ImportError("the MediaPipe judge needs: pip install 'likeness-metrics[mediapipe]'") from e
+    return mp, BaseOptions, vision
+
+
 class Tracker:
     """``with Tracker() as t: face = t(image)``. ``image``: ``(H, W, 3)`` uint8 or float in [0, 1]."""
 
     def __init__(self, min_confidence: float = 0.5):
-        try:
-            import mediapipe as mp  # noqa: PLC0415
-            from mediapipe.tasks.python import BaseOptions, vision  # noqa: PLC0415
-        except ImportError as e:
-            raise ImportError("the MediaPipe judge needs: pip install 'likeness-metrics[mediapipe]'") from e
+        mp, BaseOptions, vision = _tasks()
         self._mp = mp
         self._landmarker = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(weights.path("mediapipe-face-landmarker"))),
@@ -95,6 +101,49 @@ class Tracker:
         self._landmarker.close()
 
     def __enter__(self) -> Tracker:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+@dataclass(frozen=True)
+class Hand:
+    """One detected hand. ``landmarks``: ``(21, 3)`` in MediaPipe's hand order (0 wrist, 4 thumb tip, 8 index
+    tip, ...), x and y in pixels, z relative depth scaled by the image width. ``handedness``: ``"Left"`` or
+    ``"Right"`` as MediaPipe labels it, which assumes a mirrored (selfie) image: on an unmirrored frame the
+    labels are swapped. Use them to keep a hand's track consistent, not as anatomy."""
+
+    landmarks: torch.Tensor
+    handedness: str
+    score: float
+
+
+class HandTracker:
+    """``with HandTracker() as t: hands = t(image)``: up to ``num_hands`` hands per image, best first."""
+
+    def __init__(self, num_hands: int = 2, min_confidence: float = 0.5):
+        mp, BaseOptions, vision = _tasks()
+        self._mp = mp
+        self._landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(weights.path("mediapipe-hand-landmarker"))),
+            running_mode=vision.RunningMode.IMAGE, num_hands=num_hands,
+            min_hand_detection_confidence=min_confidence, min_hand_presence_confidence=min_confidence,
+        ))
+
+    def __call__(self, image) -> list[Hand]:
+        rgb = _uint8(image)
+        h, w = rgb.shape[:2]
+        res = self._landmarker.detect(self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb))
+        hands = [Hand(landmarks=torch.tensor([[p.x * w, p.y * h, p.z * w] for p in lms], dtype=torch.float64),
+                      handedness=side[0].category_name, score=float(side[0].score))
+                 for lms, side in zip(res.hand_landmarks, res.handedness, strict=True)]
+        return sorted(hands, key=lambda x: -x.score)
+
+    def close(self) -> None:
+        self._landmarker.close()
+
+    def __enter__(self) -> HandTracker:
         return self
 
     def __exit__(self, *exc) -> None:

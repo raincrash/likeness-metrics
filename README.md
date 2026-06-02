@@ -37,11 +37,12 @@ implementation.
 
 | Question | Metrics |
 |---|---|
-| [Does it reproduce the real frame?](docs/METRICS.md#appearance) | PSNR, SSIM, LPIPS, L1, MSE, all per region (face, mouth, mouth interior, eyes) |
-| [Is it still the same person?](docs/METRICS.md#identity) | CSIM, identity drift over time, identity across views |
-| [Does it follow the driver?](docs/METRICS.md#control) | AED, APD, AGD (gaze proxy), AKD |
-| [Does the mouth match the speech?](docs/METRICS.md#speech) | LSE-D, LSE-C, AV offset, LMD, LVE, FDD |
+| [Does it reproduce the real frame?](docs/METRICS.md#appearance) | PSNR, SSIM, LPIPS, L1, MSE, all per region (face, mouth, mouth interior, eyes); oral LPIPS |
+| [Is it still the same person?](docs/METRICS.md#identity) | CSIM (several face alignments), 3DMM identity similarity, identity drift over time, identity across views |
+| [Does it follow the driver?](docs/METRICS.md#control) | AED, APD, AGD (gaze proxy), AKD, landmark adherence |
+| [Does the mouth match the speech?](docs/METRICS.md#speech) | LSE-D, LSE-C, AV offset, LMD, LipScore, AVS_u, AVS_m, AVS_v, LVE, FDD |
 | [Does it hold up in motion?](docs/METRICS.md#temporal) | jitter, flicker, tLP, FVD |
+| [Does it move like a person?](docs/METRICS.md#motion-dynamics) | head, lip, eyebrow and hand speed and acceleration |
 | [Is the 3D right?](docs/METRICS.md#geometry) | scan-to-mesh, per-region scan error, chamfer, F-score, normal consistency, depth and normal errors, multi-view consistency |
 | [Does it look real?](docs/METRICS.md#realism) | FID, KID, CMMD |
 | [Is the capture right?](docs/METRICS.md#tracking) | NME (any normaliser, per region), AUC, failure rate, reprojection error |

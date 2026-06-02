@@ -24,6 +24,16 @@ stated; MPS runs in float32 and is tested with looser tolerances.
 | Point-to-triangle distance | independent plane-projection / edge formula | 1e-10; pruned search identical to brute force | `test_geometry_v04.py` |
 | Nearest neighbours | `scipy.spatial.cKDTree` | 1e-12 | `test_geometry.py` |
 | Umeyama alignment | known similarity transforms | 1e-10 | `test_geometry.py` |
+| Oral LPIPS | LPIPS on the same pixels cut by hand (pixel-aligned box) | rel. 1e-10 | `test_lpips.py` |
+| ArcFace alignments `arcface-128`, `multipose` | insightface `estimate_norm` conventions (128 template + 8 px; mxnet multipose templates) through `skimage` | 1e-9 (away from the 2-pixel border); same template chosen | `test_judges.py` |
+| Landmark adherence | `tracking.nme` after the same Umeyama fit | rel. 1e-12 | `test_control.py` |
+| Motion dynamics | closed-form answers: constant velocity and missing frames (1e-9), sampled sinusoids against their analytic mean speed and acceleration (rel. 1e-3), head motion removed from lips and brows (1e-9) | as stated | `test_dynamics.py` |
+| MediaPipe Hand Landmarker | the `mediapipe` tasks API on the same decoded pixels | 1e-9 px | `test_dynamics.py` |
+| Deep3DFaceRecon (3DMM identity) | sicxu/Deep3DFaceRecon_pytorch `align_img` + `ReconNetWrapper`, same weights, 10 real frames | crops: mean abs. difference ≤ 0.0008; identity coefficients: cosine ≥ 0.99995 | `test_identity.py` |
+| Auto-AVSR visual encoder (LipScore) | KeyFace's `evaluation/auto_avsr` ESPnet `Encoder`, same weights | 0.0 in float64 (test: 1e-9) | `test_speech.py` |
+| Log filterbank | `python_speech_features.logfbank` | 1e-14 | `test_speech.py` |
+| AV-HuBERT Large (AVS_u, AVS_m, AVS_v) | facebookresearch/av_hubert `extract_finetune` under fairseq (afc77bd), same weights, SyncNet demo clip (100 frames): video only, audio only, both | 2e-6 (fairseq computes GELU and softmax in float32 even in a float64 model) | `test_speech.py` |
+| AV-HuBERT audio input | av_hubert's `hubert_dataset` (logfbank, 4-frame stacking, per-frame layer norm) | 1e-6 (the reference keeps float32) | `test_speech.py` |
 
 The SyncNet numbers in brackets are syncnet_python's published demo output. The remaining 0.07 in confidence
 does not come from image decoding (OpenCV-decoded frames give the same result); the likeliest cause is the
@@ -39,6 +49,8 @@ ffmpeg build used to extract the audio.
 | LSE face crops | syncnet_python's crop geometry and box smoothing | boxes from MediaPipe landmarks, not the S3FD detector |
 | AGD gaze proxy | — (no reference: a proxy) | on INSTA frames, mirroring the image flips its horizontal component (tested: correlation below −0.8); blendshape scores, not degrees |
 | Flicker | Lai et al. 2018 warping error, Sundaram et al. occlusion check | flow from torchvision RAFT rather than the paper's FlowNet2 |
+| LipScore mouth crops | KeyFace's `VideoProcess` + Auto-AVSR test transform, same landmarks: 50 real frames, mean difference 0.004 (normalised units), encoder features cosine ≥ 0.9996 | least squares instead of OpenCV's LMedS; floating point instead of uint8; landmarks are MediaPipe stand-ins for the 68 points unless you pass your own (KeyFace uses RetinaFace + FAN) |
+| AV-HuBERT mouth crops | av_hubert's `align_mouth.crop_patch` + test transform, same landmarks, demo clip: mean difference 0.011 (normalised units; its warp truncates to uint8, half a grey level), video features cosine ≥ 0.996. AVS_u on the demo clip peaks with the audio delayed 3 frames, SyncNet's offset for it, at 0.47 | least squares (the reference too, via skimage) but floating point; landmarks are MediaPipe stand-ins for its dlib 68 points unless you pass your own. The paper publishes no code: per-frame averaging of the cosine is ours |
 
 ## Not verified yet
 

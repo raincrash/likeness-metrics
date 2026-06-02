@@ -138,6 +138,31 @@ def lpips(pred, gt, mask=None, net: str = "alex", data_range: float = 1.0) -> to
     return (d * m).sum(dim=(-2, -1)) / m.sum(dim=(-2, -1))
 
 
+#: Resolution the oral box is resampled to before LPIPS, so the score doesn't depend on the video's resolution.
+ORAL_SIZE = 128
+
+
+def oral_lpips(pred, gt, landmarks, scheme: str = "mediapipe", net: str = "alex",
+               size: int = ORAL_SIZE, data_range: float = 1.0) -> torch.Tensor:
+    """LPIPS on the oral box (lower is better): how well the lips, teeth and tongue are rendered.
+
+    ``landmarks`` ``(..., K, 2)`` (pixels, usually the ground truth's) give ``regions.mouth_box``: a square
+    centred on the lips, one outer-eye-corner distance wide. Both images are resampled from that box to
+    ``size`` x ``size`` (bilinear) and scored with LPIPS over the whole crop, nothing masked. Fixed geometry, so
+    numbers compare across methods, resolutions and frames. Needs fetched LPIPS weights.
+    """
+    from .regions import crop, mouth_box  # noqa: PLC0415
+
+    p, g = _images(pred, gt)
+    *lead, h, w, c = p.shape
+    boxes = mouth_box(astensor(landmarks, device=p.device, dtype=p.dtype), scheme)
+    if boxes.shape[:-1] != tuple(lead):
+        raise ValueError(f"landmarks give {tuple(boxes.shape[:-1])} boxes for {tuple(lead)} images")
+    a = crop(p.reshape(-1, h, w, c), boxes.reshape(-1, 4), size)
+    b = crop(g.reshape(-1, h, w, c), boxes.reshape(-1, 4), size)
+    return lpips(a, b, net=net, data_range=data_range).reshape(lead)
+
+
 def by_region(metric, pred, gt, regions: dict, **kwargs) -> dict[str, torch.Tensor]:
     """``metric(pred, gt, mask, **kwargs)`` once per named mask: ``{"face": ..., "mouth": ...}``.
 

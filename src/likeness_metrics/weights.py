@@ -32,10 +32,11 @@ class Weight:
     used_by: str
     sha256: str | None = None  # full hex digest, or a prefix (torch.hub style); None = not pinned yet
     extract: bool = False  # a zip archive, unpacked into a directory
+    file: str | None = None  # local file name, when the URL doesn't end in one
 
     @property
     def filename(self) -> str:
-        return self.url.rsplit("/", 1)[-1].split("?")[0]
+        return self.file or self.url.rsplit("/", 1)[-1].split("?")[0]
 
 
 _TORCHVISION = "BSD-3-Clause (torchvision); trained on ImageNet, whose terms restrict commercial use of the data"
@@ -99,6 +100,45 @@ REGISTRY: dict[str, Weight] = {w.name: w for w in [
         licence="Apache-2.0 (MediaPipe)", licence_url="https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE",
         commercial=True, used_by="AED, APD, AGD, AKD, LMD, face crops",
         sha256="64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+    ),
+    Weight(
+        name="mediapipe-hand-landmarker",
+        url="https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/"
+            "hand_landmarker.task",
+        licence="Apache-2.0 (MediaPipe)", licence_url="https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE",
+        commercial=True, used_by="hand motion (dynamics)",
+        sha256="fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1",
+    ),
+    Weight(
+        name="deep3dface",
+        url="https://drive.usercontent.google.com/download?id=1BlDBB4dLLrlN3cJhVL4nmrd_g6Jx6uP0&export=download"
+            "&confirm=t",
+        file="epoch_20.pth",
+        licence="MIT code (sicxu/Deep3DFaceRecon_pytorch); weights trained with the Basel Face Model 2009 on "
+                "CelebA, LFW, 300W-LP, IJB-A, LS3D-W and FFHQ, whose terms are non-commercial: research use only",
+        licence_url="https://github.com/sicxu/Deep3DFaceRecon_pytorch#license",
+        commercial=False, used_by="3DMM identity similarity (Deep3DFace)",
+        sha256="6d17a6b23457b521801baae583cb6a58f7238fe6721fc3d65d76407460e9149b",
+    ),
+    Weight(
+        name="auto-avsr-vsr",
+        url="https://drive.usercontent.google.com/download?id=1r1kx7l9sWnDOCnaFHIGvOtzuhFyFA88_&export=download"
+            "&confirm=t",
+        file="vsr_trlrs2lrs3vox2avsp_base.pth",
+        licence="Apache-2.0 code (mpc001/auto_avsr); model trained on LRS2, LRS3, VoxCeleb2 and AVSpeech, whose "
+                "terms are research-only: research use only",
+        licence_url="https://github.com/mpc001/auto_avsr#license",
+        commercial=False, used_by="LipScore (Auto-AVSR lip-reading encoder)",
+        sha256="fbf7cd70ff1c0e694b3030fb779dbb4570f04e4b841d62f9296c229e94878ddb",
+    ),
+    Weight(
+        name="avhubert-large-vsr",
+        url="https://dl.fbaipublicfiles.com/avhubert/model/lrs3_vox/vsr/large_vox_433h.pt",
+        licence="AV-HuBERT License (Meta): non-commercial research use only; AV-HuBERT Large pretrained on LRS3 "
+                "and VoxCeleb2, fine-tuned for lip reading on LRS3 (433 h). 5.7 GB",
+        licence_url="https://github.com/facebookresearch/av_hubert/blob/main/LICENSE",
+        commercial=False, used_by="AV-HuBERT lip sync (AVS_u, AVS_m, AVS_v)",
+        sha256="5d468241c4fe639a687dc1fbef7b3d4a1f139924c912de3bf773559395c5f11f",
     ),
     Weight(
         name="raft-large", url="https://download.pytorch.org/models/raft_large_C_T_SKHT_V2-ff5fadd5.pth",

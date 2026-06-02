@@ -33,6 +33,11 @@ _68 = {
 }
 SCHEMES = {"mediapipe": MEDIAPIPE, "68": _68}
 REGIONS = ("face", "mouth", "mouth_interior", "eyes")
+#: Outer eye corners (image-left first) per scheme: the face scale ``mouth_box`` is sized by.
+OUTER_EYE_CORNERS = {"mediapipe": (33, 263), "68": (36, 45)}
+#: Side of the oral box, in outer-eye-corner distances. The mouth's width is about 0.6 of it, so the box holds
+#: the lips with a margin even wide open, and doesn't change size as the mouth moves.
+MOUTH_BOX_SCALE = 1.0
 
 
 def polygon_mask(polygon, height: int, width: int) -> torch.Tensor:
@@ -104,3 +109,39 @@ def from_landmarks(landmarks, height: int, width: int, scheme: str = "mediapipe"
             raise ValueError(f"unknown region {r!r}; known: eyes, {', '.join(idx)}")
         out[r] = grow(m, pixels)
     return out
+
+
+def mouth_box(landmarks, scheme: str = "mediapipe", scale: float = MOUTH_BOX_SCALE) -> torch.Tensor:
+    """The oral box: a square ``(..., 4)`` as ``x0, y0, x1, y1`` in pixels, from 2D landmarks ``(..., K, >=2)``.
+
+    Centred on the mean of the outer lip contour (``mouth`` polygon), with side ``scale`` times the distance
+    between the outer eye corners: it follows the face's size, not the mouth's shape, so an open and a closed
+    mouth get the same box. Axis-aligned, so roll tilts the mouth inside it. Use the ground truth's (or the
+    driver's) landmarks, and the same box for every method.
+    """
+    if scheme not in SCHEMES:
+        raise ValueError(f"scheme must be one of {sorted(SCHEMES)}, not {scheme!r}")
+    pts = astensor(landmarks)[..., :2]
+    left, right = OUTER_EYE_CORNERS[scheme]
+    side = scale * torch.linalg.vector_norm(pts[..., right, :] - pts[..., left, :], dim=-1)
+    centre = pts[..., SCHEMES[scheme]["mouth"], :].mean(dim=-2)
+    half = (side / 2)[..., None]
+    return torch.cat([centre - half, centre + half], dim=-1)
+
+
+def crop(images, boxes, size: int) -> torch.Tensor:
+    """Resample axis-aligned ``boxes`` ``(N, 4)`` (``x0, y0, x1, y1`` pixel edges) of images ``(N, H, W, C)``
+    to ``(N, size, size, C)``: bilinear, zeros outside the image, differentiable. A box smaller than the output
+    is upsampled; one much larger is not low-passed first, so keep boxes within a few times ``size``."""
+    x = astensor(images)
+    b = astensor(boxes, device=x.device, dtype=x.dtype).reshape(-1, 4)
+    n, h, w, _ = x.shape
+    if b.shape[0] != n:
+        raise ValueError(f"{n} images but {b.shape[0]} boxes")
+    t = (torch.arange(size, device=x.device, dtype=x.dtype) + 0.5) / size  # output pixel centres in [0, 1]
+    px = b[:, None, 0] + t[None] * (b[:, None, 2] - b[:, None, 0])  # (N, size) image x of each output column
+    py = b[:, None, 1] + t[None] * (b[:, None, 3] - b[:, None, 1])
+    gx, gy = 2 * px / w - 1, 2 * py / h - 1  # pixel edges -> grid_sample coordinates (align_corners=False)
+    grid = torch.stack([gx[:, None, :].expand(n, size, size), gy[:, :, None].expand(n, size, size)], dim=-1)
+    out = F.grid_sample(x.permute(0, 3, 1, 2), grid, mode="bilinear", padding_mode="zeros", align_corners=False)
+    return out.permute(0, 2, 3, 1)

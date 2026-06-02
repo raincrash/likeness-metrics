@@ -31,6 +31,7 @@ weights are fetched separately ([WEIGHTS.md](WEIGHTS.md)), and reports record wh
 | [Does it do what it's driven to do?](#control) | `control` |
 | [Does the mouth match the speech?](#speech) | `speech` |
 | [Does it hold up in motion?](#temporal) | `temporal` |
+| [Does it move like a person?](#motion-dynamics) | `dynamics` |
 | [Is the 3D shape right?](#geometry) | `geometry` |
 | [Does it look real?](#realism) | `realism` |
 | [Is the capture right?](#tracking) | `tracking` |
@@ -51,6 +52,7 @@ cameras, relighting against held-out lighting. All need **paired GT**; all take 
 | LPIPS† | ↓ | `appearance.lpips(pred, gt, mask, net="alex" \| "vgg")` |
 | L1, MSE | ↓ | `appearance.l1`, `appearance.mse` |
 | per region | | `appearance.by_region(metric, pred, gt, regions.from_landmarks(...))` |
+| Oral LPIPS† | ↓ | `appearance.oral_lpips(pred, gt, gt_landmarks, net="alex" \| "vgg")` |
 
 - **PSNR** is `10 log10(range² / MSE)` over the masked pixels (all channels). Identical images give `inf`, as
   in scikit-image; `max_db=100` caps it, and the protocols do, so a mean over frames stays finite.
@@ -65,6 +67,12 @@ cameras, relighting against held-out lighting. All need **paired GT**; all take 
   builds face, mouth, mouth-interior and eye masks from ground-truth landmarks (MediaPipe 478 or 68-point), so
   every method is measured on the same pixels. `pixels=-3` shrinks them off silhouette edges. A mouth-interior
   mask is empty when the mouth is closed; protocols skip those frames for that region instead of scoring 0.
+- **Oral LPIPS** scores lips, teeth and tongue on a fixed box instead of a mask. The box (`regions.mouth_box`)
+  is a square centred on the mean of the lip landmarks, one outer-eye-corner distance wide
+  (`MOUTH_BOX_SCALE = 1`); both images are resampled from it to 128 × 128 (bilinear, zeros outside the image)
+  and LPIPS runs on the whole crop. Papers that report a mouth-crop LPIPS don't publish their box, so this
+  geometry is ours: compare only numbers made with it, and pass the ground truth's landmarks so every method
+  is cropped the same way.
 
 ## Identity
 
@@ -76,12 +84,25 @@ IResNet-50); 1 is identical, unrelated people score around 0.
 | CSIM | identity ref | ↑ | `identity.csim(identity.embed(outputs), identity.embed(photo))` |
 | Identity drift | none | ↑ | `identity.drift(embeddings)`: each frame against the first |
 | Cross-view identity | none | ↑ | `identity.cross_view(embeddings)`: mean over pairs of views |
+| CSIM, other alignments | identity ref | ↑ | `identity.embed(images, alignment="arcface-128" \| "multipose" \| "box")` |
+| 3DMM identity similarity† | identity ref | ↑ | `identity.csim(identity.embed_3dmm(outputs), identity.embed_3dmm(photo))` |
 
 - `identity.embed` aligns faces the way insightface does (five keypoints onto the 112 × 112 template), finding
   the keypoints with the MediaPipe judge unless you pass them.
 - On INSTA frames of one person, frames a few apart score 0.86–0.99 and frames far apart in the sequence
   0.66–0.93 (pose and expression lower it); a photo of a different person scores 0.06.
-- The ArcFace weights are **non-commercial research only**.
+- **Alignment changes CSIM.** Codebases cut the face out differently before ArcFace, and the score moves with
+  it. `alignment` reproduces the insightface conventions: `"arcface"` (`norm_crop`, the default and what the
+  model was trained on), `"arcface-128"` (the 128-pixel template, 8 px shift, resized to 112: a looser crop),
+  `"multipose"` (insightface's older five pose templates, best fit per face) and `"box"` (a plain square,
+  2 × the keypoints' extent, no rotation). On INSTA frames of one person, near / far / far frames and another
+  person score 0.97 / 0.72 / 0.87 / −0.01 with `arcface`, 0.95 / 0.68 / 0.83 / −0.04 with `arcface-128`,
+  0.97 / 0.74 / 0.88 / −0.01 with `multipose` and 0.92 / 0.61 / 0.67 / 0.07 with `box`. Report the alignment.
+- **3DMM identity** is the cosine similarity of the 80 identity coefficients Deep3DFaceRecon† (Deng et al.
+  2019, the PyTorch release) regresses, with its own alignment (five keypoints, its least-squares
+  orthographic fit, 224 × 224 crop). It measures face *shape* identity, not appearance, and separates people
+  less sharply than ArcFace: on the same frames 0.97 near, 0.42–0.79 far, 0.31 for another person.
+- The ArcFace weights are **non-commercial research only**; Deep3DFaceRecon's are research only (BFM 2009).
 
 ## Control
 
@@ -96,6 +117,7 @@ output and the driving frame are both read by the same judge and the readings co
 | AGD, average gaze distance | ↓ | `control.gaze_distance(control.gaze(a), control.gaze(b))` |
 | AKD, average keypoint distance (px) | ↓ | `control.keypoint_distance(landmarks_a, landmarks_b)` |
 | all four from images | | `control.compare_faces(*control.read([output, driver]))` |
+| Landmark adherence (NME) | ↓ | `control.landmark_adherence(output_lms, driver_lms)` |
 
 - **AED** is the mean absolute difference of MediaPipe's 51 expression blendshapes; **APD** the geodesic
   angle between head rotations.
@@ -104,6 +126,12 @@ output and the driving frame are both read by the same judge and the readings co
 - **AGD is a proxy.** It is the distance between gaze directions implied by the eight `eyeLook*` blendshapes,
   not an angle. On real frames it follows the iris and flips under mirroring, so it ranks methods; it has no
   unit of degrees.
+- **Landmark adherence** is the NME between the output's and the driver's 2D landmarks (same judge, MediaPipe
+  478 or 68-point), normalised by the driver's outer-eye-corner distance. By default the output is first
+  fitted onto the driver by a least-squares similarity over all landmarks, so framing and head size don't
+  count. In cross-reenactment the two faces differ in shape, so pass both neutral frames
+  (`output_neutral=`, `driver_neutral=`): then it compares each face's *displacement* from its own neutral, i.e.
+  whether the expression and motion were transferred. `regions=` gives one value per landmark group.
 - When a ground truth exists (synthetic data, mocap), compare known parameters directly with
   `expression_distance` and `rotation_angle`.
 
@@ -119,6 +147,9 @@ output and the driving frame are both read by the same judge and the readings co
 | LMD (px) | paired GT | ↓ | `speech.landmark_distance(mouth_lms, gt_mouth_lms)` |
 | LVE | mesh seq | ↓ | `speech.lip_vertex_error(pred, gt, lip_vertex_ids)` |
 | FDD | mesh seq | ↓ | `speech.fdd(pred, gt, template, upper_face_ids)` |
+| LipScore† | paired GT | ↑ | `speech.lipscore(pred_frames, gt_frames)` |
+| AVS_u† | audio | ↑ | `speech.avhubert_sync(frames, audio)["avs_u"]` |
+| AVS_m†, AVS_v† | audio, paired GT | ↑ | `speech.avhubert_sync(frames, audio, gt=gt_frames)` |
 
 - **LSE-D / LSE-C** follow the Wav2Lip evaluation with SyncNet†: 5-frame video windows against 20-step MFCC
   windows, offsets searched over ±15 frames. LSE-D is the smallest mean embedding distance, LSE-C the median
@@ -126,6 +157,20 @@ output and the driving frame are both read by the same judge and the readings co
   clip this gives offset 3, LSE-D 5.352, LSE-C 10.09; the published output is 3, 5.353, 10.02.
 - SyncNet expects face crops: `speech.crop_faces` cuts them with syncnet_python's geometry around MediaPipe's
   face box (the original pipeline uses the S3FD detector).
+- **LipScore** (KeyFace / KeySync, Bigata et al. 2025) asks whether a lip reader sees the same speech in the
+  output as in the real video: the per-frame cosine similarity of the Auto-AVSR visual encoder's features
+  (Conformer, `vsr_trlrs2lrs3vox2avsp_base`) of the two videos, averaged over frames. Mouth crops follow
+  KeyFace's code: 68-point landmarks (MediaPipe stand-ins by default; pass your own), a similarity onto
+  Auto-AVSR's mean face from 8 stable points, a 96 × 96 patch around the lips, centre 88, grey. Videos must
+  have the same length, at 25 fps. A clip against itself scores 1; shifted by 5 frames, about 0.4.
+- **AVS_u, AVS_m, AVS_v** (Yaman et al. 2024) use AV-HuBERT† (Large, LRS3 + VoxCeleb2, fine-tuned for lip
+  reading on LRS3) as a lip-sync expert: cosine similarity of its final transformer features, per frame,
+  averaged. AVS_u compares the output's lips alone with the audio alone, so it needs no ground truth; AVS_m
+  compares output lips + audio with ground-truth lips + the same audio; AVS_v the output's lips with the
+  ground truth's. The paper gives the formulas but no code: the model inputs follow AV-HuBERT's own
+  preparation (its mouth alignment, 88 × 88 grey crops; 26 log filterbanks, 4 stacked per frame, layer-normed)
+  and the per-frame averaging is ours. AVS_u values are low in absolute terms (≈0.5 in the paper); compare
+  methods, not against 1.
 - **LVE** (FaceFormer, CodeTalker): per frame the largest lip-vertex error, averaged over frames; squared L2
   by default, as their code computes it. **FDD** (CodeTalker): how much the variation over time of upper-face
   motion differs between ground truth and prediction. Lip and upper-face vertex indices are inputs, since they
@@ -148,6 +193,37 @@ output and the driving frame are both read by the same judge and the readings co
 - **tLP** (TecoGAN): whether the output changes between frames as much, perceptually, as the ground truth does.
 - **FVD** uses StyleGAN-V's I3D† and its preprocessing (8-bit frames, the network's own resize to 224, biased
   covariance), on 16-frame clips. Like FID, it is biased at small set sizes.
+
+## Motion dynamics
+
+*Does it move like a person?* An avatar can be right frame by frame and still move wrongly: a frozen head,
+mumbling lips, brows that never lift, jerky hands. `dynamics` describes the motion itself from 2D landmarks;
+compare an output's numbers with the real video's (or the driver's, or footage of the person).
+
+| Group | Needs | Call |
+|---|---|---|
+| head | none | `dynamics.head(face_lms, fps)` |
+| lips, eyebrows | none | `dynamics.lips(face_lms, fps)`, `dynamics.brows(face_lms, fps)` |
+| each hand | none | `dynamics.hand(hand_lms, fps)`, tracks from `dynamics.hand_tracks(frames)` |
+| all at once | none | `dynamics.summary(face_lms, fps, hands=dynamics.hand_tracks(...))` |
+
+For a landmark track `x_t` `(T, K, 2)` in pixels at `fps`, normalised by a per-frame scale `s_t`:
+
+- velocity `v_t = (x_{t+1} − x_t) · fps / s`, speed `|v_t|` averaged over the K points;
+- acceleration `a_t = (x_{t+1} − 2x_t + x_{t−1}) · fps² / s`, its magnitude averaged over the K points;
+- each reported as mean and standard deviation over frames (`MotionStats`), in scales per second (squared
+  for acceleration). `s` is the mean scale of the frames used. Frames without landmarks are NaN; a difference
+  counts only if every frame it uses has them.
+
+Groups: **head** is the rigid points (eye corners, nose bridge and tip, forehead) as they move in the image,
+in outer-eye-corner distances. **Lips** and **brows** are measured after removing head motion: each frame is
+fitted onto the first by a similarity on the rigid points (`dynamics.stabilise`). **Hands** use MediaPipe Hand
+Landmarker†'s 21 points, scaled by the palm (wrist to middle-finger knuckle). Handedness labels follow
+MediaPipe (they assume a mirrored image); they only need to be consistent within a video.
+
+There is no reference implementation for these: the definitions above are the specification, and the tests
+check them on synthetic motion with known answers (constant velocity, sinusoids, head motion that must not
+leak into the lips).
 
 ## Geometry
 

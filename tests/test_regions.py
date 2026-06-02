@@ -42,3 +42,33 @@ def test_from_landmarks_68():
 def test_mediapipe_indices_in_range():
     for poly in regions.SCHEMES["mediapipe"].values():
         assert max(poly) < 478 and len(set(poly)) == len(poly)
+
+
+def _face_68(scale=1.0, shift=(0.0, 0.0)):
+    lm = np.zeros((68, 2))
+    lm[36], lm[45] = [30, 40], [70, 40]  # outer eye corners: 40 px apart
+    lm[48:60] = np.stack([50 + 12 * np.cos(np.linspace(0, 2 * np.pi, 12, endpoint=False)),
+                          75 + 5 * np.sin(np.linspace(0, 2 * np.pi, 12, endpoint=False))], 1)
+    return lm * scale + shift
+
+
+def test_mouth_box_follows_face_size_not_mouth_shape():
+    box = regions.mouth_box(_face_68(), scheme="68")
+    np.testing.assert_allclose(box.numpy(), [30, 55, 70, 95], atol=1e-12)
+    np.testing.assert_allclose(regions.mouth_box(_face_68(2.0, (5, -3)), scheme="68").numpy(),
+                               [65, 107, 145, 187], atol=1e-12)
+    wide = _face_68()
+    wide[48:60, 1] = 75 + (wide[48:60, 1] - 75) * 3  # mouth opens; centre and eyes unchanged
+    np.testing.assert_allclose(regions.mouth_box(wide, scheme="68").numpy(), box.numpy(), atol=1e-12)
+    assert regions.mouth_box(np.stack([_face_68()] * 3), scheme="68").shape == (3, 4)
+
+
+def test_crop_is_exact_on_pixel_aligned_boxes(device):
+    from conftest import tol
+    img = torch.rand(2, 40, 50, 3, dtype=torch.float64).to(device, torch.float32 if device.type == "mps" else None)
+    out = regions.crop(img, torch.tensor([[10, 5, 26, 21], [0, 0, 16, 16]], dtype=torch.float64), 16)
+    torch.testing.assert_close(out[0], img[0, 5:21, 10:26], atol=tol(device), rtol=0)
+    torch.testing.assert_close(out[1], img[1, :16, :16], atol=tol(device), rtol=0)
+    half = regions.crop(img, torch.tensor([[10, 5, 26, 21]] * 2, dtype=torch.float64), 8)  # 2x2 averages
+    want = img[0, 5:21, 10:26].reshape(8, 2, 8, 2, 3).mean(dim=(1, 3))
+    torch.testing.assert_close(half[0], want, atol=tol(device), rtol=0)

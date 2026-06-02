@@ -6,6 +6,10 @@ Talking video (2D), scored by SyncNet as in the Wav2Lip evaluation:
 - LSE-C: confidence, the median of those mean distances minus the smallest (higher is better).
 - AV offset: the offset in frames at the smallest distance (0 is in sync; positive: audio leads).
 - LMD: mouth-landmark distance between the output and the ground-truth video (needs paired GT).
+- LipScore (KeyFace): mean over frames of the cosine similarity of a lip-reading network's (Auto-AVSR)
+  encoder features of the output and the ground-truth video (needs paired GT; higher is better).
+- AVS_u, AVS_m, AVS_v (Yaman et al. 2024): AV-HuBERT feature similarity of output lips vs audio, of output vs
+  ground truth with audio, and of output vs ground-truth lips (``avhubert_sync``; higher is better).
 
 3D meshes (needs ground-truth mesh sequences in the same topology):
 
@@ -93,6 +97,65 @@ def crop_faces(frames, tracker=None, scale: float = 0.4, smooth: int = 13) -> to
                      int(mx - s[t] * (1 + scale)):int(mx + s[t] * (1 + scale))]
         out.append(F.interpolate(face[None], size=(224, 224), mode="bilinear", align_corners=False)[0])
     return torch.stack(out).permute(0, 2, 3, 1)
+
+
+def _points(x: torch.Tensor, landmarks, scheme: str, tracker) -> torch.Tensor:
+    """``avsr.points`` per frame: from the given landmarks, or MediaPipe's (NaN where no face is found)."""
+    from .control import read  # noqa: PLC0415
+    from .judges import avsr  # noqa: PLC0415
+
+    if landmarks is None:
+        faces = read(list(x), tracker)
+        landmarks = torch.stack([torch.full((478, 2), float("nan"), dtype=torch.float64) if f is None
+                                 else astensor(f.landmarks)[:, :2].cpu() for f in faces])
+        scheme = "mediapipe"
+    return avsr.points(landmarks, scheme)
+
+
+def lipscore(pred, gt, *, pred_landmarks=None, gt_landmarks=None, scheme: str = "mediapipe",
+             tracker=None, device: str | torch.device = "cpu") -> float:
+    """LipScore of one clip pair: frames ``(T, H, W, 3)`` RGB in [0, 1], same length and frame rate (25 fps,
+    as Auto-AVSR was trained). Landmarks per frame ``(T, K, 2)`` in pixels (NaN where no face), 68-point or
+    MediaPipe (``scheme``); found with MediaPipe when not given. Float64 on CPU, float32 on MPS."""
+    from .judges import avsr  # noqa: PLC0415
+
+    feats = []
+    for frames, lm in ((pred, pred_landmarks), (gt, gt_landmarks)):
+        x = astensor(frames, device=torch.device(device))
+        feats.append(avsr.features(avsr.mouth_crops(x, _points(x, lm, scheme, tracker))))
+    if feats[0].shape != feats[1].shape:
+        raise ValueError(f"pred and gt need the same number of frames, got {len(feats[0])} and {len(feats[1])}")
+    return float(F.cosine_similarity(feats[0], feats[1], dim=-1).mean())
+
+
+def avhubert_sync(pred, audio, rate: int = SYNCNET_RATE, *, gt=None, pred_landmarks=None, gt_landmarks=None,
+                  scheme: str = "mediapipe", tracker=None, device: str | torch.device = "cpu") -> dict[str, float]:
+    """AV-HuBERT lip-sync scores (Yaman et al. 2024), each the mean over frames of a cosine similarity of
+    AV-HuBERT's final transformer features:
+
+    - ``avs_u``: the output's lips alone vs the audio alone (no ground truth needed);
+    - ``avs_m``: output lips + audio vs ground-truth lips + the same audio (needs ``gt``);
+    - ``avs_v``: the output's lips alone vs the ground truth's lips alone (needs ``gt``).
+
+    Frames ``(T, H, W, 3)`` RGB in [0, 1] at 25 fps; ``audio`` 16 kHz mono samples on the 16-bit integer scale
+    (``read_wav``). Landmarks as in ``lipscore``. Float64 on CPU, float32 on MPS."""
+    from .judges import avhubert  # noqa: PLC0415
+
+    def crops(frames, lm):
+        x = astensor(frames, device=torch.device(device))
+        return avhubert.mouth_crops(x, _points(x, lm, scheme, tracker))
+
+    v = crops(pred, pred_landmarks)
+    a = avhubert.audio_features(audio, rate, len(v)).to(v)
+    cos = lambda p, q: float(F.cosine_similarity(p, q, dim=-1).mean())  # noqa: E731
+    out = {"avs_u": cos(avhubert.encode(v, None), avhubert.encode(None, a))}
+    if gt is not None:
+        g = crops(gt, gt_landmarks)
+        if g.shape != v.shape:
+            raise ValueError(f"pred and gt need the same number of frames, got {len(v)} and {len(g)}")
+        out["avs_m"] = cos(avhubert.encode(v, a), avhubert.encode(g, a))
+        out["avs_v"] = cos(avhubert.encode(v, None), avhubert.encode(g, None))
+    return out
 
 
 def sync(frames, audio, rate: int = SYNCNET_RATE, *, vshift: int = 15, device: str | torch.device = "cpu",

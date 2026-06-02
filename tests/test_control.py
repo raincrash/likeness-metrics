@@ -46,3 +46,43 @@ def test_gaze_proxy_mirrors_on_real_frames():
                 xs.append(control.gaze(f.blendshapes)[0].item())
                 mxs.append(control.gaze(m.blendshapes)[0].item())
     assert np.corrcoef(xs, mxs)[0, 1] < -0.8  # mirroring the image flips horizontal gaze
+
+
+def test_landmark_adherence_matches_nme_after_alignment():
+    from likeness_metrics import tracking
+    from likeness_metrics.geometry import umeyama
+    g = torch.Generator().manual_seed(0)
+    driver = torch.rand(3, 478, 2, generator=g, dtype=torch.float64) * 200
+    noise = torch.randn(3, 478, 2, generator=g, dtype=torch.float64)
+    out = driver + noise
+    # a similarity-transformed copy scores the same as the copy itself: framing doesn't count
+    r = torch.tensor(Rotation.from_euler("z", 20, degrees=True).as_matrix()[:2, :2])
+    moved = 1.7 * out @ r.T + torch.tensor([40.0, -12])
+    want = tracking.nme(umeyama(out, driver).apply(out), driver, tracking.interocular(driver, 33, 263))
+    np.testing.assert_allclose(control.landmark_adherence(out, driver).numpy(), want.numpy(), rtol=1e-12)
+    np.testing.assert_allclose(control.landmark_adherence(moved, driver).numpy(), want.numpy(), rtol=1e-9)
+    assert control.landmark_adherence(driver, driver).abs().max() < 1e-12
+    raw = control.landmark_adherence(out, driver, align="none")
+    want_raw = tracking.nme(out, driver, tracking.interocular(driver, 33, 263))
+    np.testing.assert_allclose(raw.numpy(), want_raw.numpy())
+    per = control.landmark_adherence(out, driver, regions=tracking.REGIONS_MEDIAPIPE)
+    assert set(per) == set(tracking.REGIONS_MEDIAPIPE) and per["mouth"].shape == (3,)
+
+
+def test_landmark_adherence_on_motion_ignores_face_shape():
+    g = torch.Generator().manual_seed(1)
+    n_driver = torch.rand(478, 2, generator=g, dtype=torch.float64) * 100
+    n_driver[[33, 263]] = torch.tensor([[30.0, 40], [70.0, 40]], dtype=torch.float64)
+    n_output = n_driver + 3 * torch.randn(478, 2, generator=g, dtype=torch.float64)  # another person
+    n_output[[33, 263]] = torch.tensor([[30.0, 40], [70.0, 40]], dtype=torch.float64)
+    smile = torch.zeros(478, 2, dtype=torch.float64)
+    smile[[61, 291]] = torch.tensor([[-2.0, -1], [2.0, -1]], dtype=torch.float64)  # mouth corners out and up
+    same = control.landmark_adherence(n_output + smile, n_driver + smile,
+                                      output_neutral=n_output, driver_neutral=n_driver)
+    assert same.item() < 1e-3  # same motion, different faces (alignment leaves a tiny residual)
+    assert control.landmark_adherence(n_output + smile, n_driver + smile).item() > 0.05  # shapes differ
+    missed = control.landmark_adherence(n_output, n_driver + smile,
+                                        output_neutral=n_output, driver_neutral=n_driver)
+    assert missed.item() > 10 * same.item()
+    with pytest.raises(ValueError):
+        control.landmark_adherence(n_output, n_driver, output_neutral=n_output)

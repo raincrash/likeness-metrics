@@ -88,3 +88,18 @@ def test_missing_weights_say_how_to_fetch(tmp_path, monkeypatch):
     judge.load.cache_clear()
     with pytest.raises(FileNotFoundError, match="weights fetch alexnet"):
         appearance.lpips(np.zeros((64, 64, 3)), np.zeros((64, 64, 3)))
+
+
+def test_oral_lpips_is_lpips_on_the_mouth_box(lpips_vgg):
+    from likeness_metrics import regions
+    lm = np.zeros((68, 2))
+    lm[36], lm[45] = [40, 60], [104, 60]  # 64 px apart: the box is 64 x 64, pixel-aligned
+    lm[48:60] = [72, 110]
+    g = torch.Generator().manual_seed(1)
+    gt = torch.rand(2, 160, 144, 3, generator=g, dtype=torch.float64)
+    pred = (gt + 0.1 * torch.randn(gt.shape, generator=g, dtype=torch.float64)).clamp(0, 1)
+    pred[:, :70] = 0  # outside the box: must not matter
+    got = appearance.oral_lpips(pred, gt, np.stack([lm, lm]), scheme="68", net="vgg", size=64)
+    want = appearance.lpips(pred[:, 78:142, 40:104], gt[:, 78:142, 40:104], net="vgg")
+    np.testing.assert_allclose(got.numpy(), want.numpy(), rtol=1e-10)
+    assert regions.mouth_box(lm, "68").tolist() == [40, 78, 104, 142]

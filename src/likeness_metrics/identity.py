@@ -8,6 +8,9 @@ All scores are cosine similarities of ArcFace embeddings (higher is more alike, 
 
 The pure functions take embeddings; ``embed`` makes them from images, finding the five alignment keypoints with
 the MediaPipe judge unless you pass them. ArcFace weights are for non-commercial research (see WEIGHTS.md).
+
+``embed_3dmm`` gives a second kind of embedding: Deep3DFaceRecon's 80 identity coefficients of the Basel Face
+Model, the face's 3D shape, which the same similarity functions compare. Its weights are research-only too.
 """
 
 from __future__ import annotations
@@ -55,13 +58,15 @@ def keypoints(images, tracker=None) -> list[torch.Tensor | None]:
     return [None if f is None else f.landmarks[MEDIAPIPE_FIVE, :2] for f in read(images, tracker)]
 
 
-def embed(images, keypoints_5=None, tracker=None) -> torch.Tensor:
+def embed(images, keypoints_5=None, tracker=None, alignment: str = "arcface") -> torch.Tensor:
     """Unit ArcFace embeddings ``(N, 512)`` of images ``(N, H, W, 3)`` in [0, 1].
 
     ``keypoints_5``: ``(N, 5, 2)`` pixels (eye centres, nose tip, mouth corners, image-left first). When
-    omitted they come from the MediaPipe judge, and an image without a face raises.
+    omitted they come from the MediaPipe judge, and an image without a face raises. ``alignment``: how the face
+    is cut out, ``"arcface"`` (insightface's ``norm_crop``, the default), ``"arcface-128"``, ``"multipose"``
+    or ``"box"`` (see ``judges.arcface.crops``). CSIM moves with it: compare numbers only under one alignment.
     """
-    from .judges.arcface import align, embed_crops  # noqa: PLC0415
+    from .judges.arcface import crops, embed_crops  # noqa: PLC0415
 
     x = astensor(images)
     if x.ndim == 3:
@@ -73,4 +78,36 @@ def embed(images, keypoints_5=None, tracker=None) -> torch.Tensor:
             raise ValueError(f"no face found in images {missing}")
         keypoints_5 = torch.stack(found)
     k = astensor(keypoints_5, device=x.device, dtype=x.dtype)
-    return embed_crops(align(x, k.reshape(-1, 5, 2)))
+    return embed_crops(crops(x, k.reshape(-1, 5, 2), alignment))
+
+
+def keypoints_3dmm(images, tracker=None) -> list[torch.Tensor | None]:
+    """Deep3DFaceRecon's five keypoints ``(5, 2)`` per image from the MediaPipe judge: eye centres (mean of each
+    eye's corners, as the reference's 68-to-5 conversion takes them), nose tip, mouth corners."""
+    from .control import read  # noqa: PLC0415
+    from .judges.deep3dface import MEDIAPIPE_FIVE  # noqa: PLC0415
+
+    def five(lm: torch.Tensor) -> torch.Tensor:
+        return torch.stack([lm[list(i)].mean(0) if isinstance(i, tuple) else lm[i] for i in MEDIAPIPE_FIVE])
+
+    return [None if f is None else five(f.landmarks[:, :2]) for f in read(images, tracker)]
+
+
+def embed_3dmm(images, keypoints_5=None, tracker=None) -> torch.Tensor:
+    """Deep3DFaceRecon identity coefficients ``(N, 80)`` of images ``(N, H, W, 3)`` in [0, 1]; compare them
+    with ``csim``, ``drift`` or ``cross_view``. ``keypoints_5`` ``(N, 5, 2)``: eye centres, nose tip, mouth
+    corners (image-left first), in pixels; from the MediaPipe judge when omitted."""
+    from .judges.deep3dface import COEFFS, align, coefficients  # noqa: PLC0415
+
+    x = astensor(images)
+    if x.ndim == 3:
+        x = x[None]
+    if keypoints_5 is None:
+        found = keypoints_3dmm(list(x), tracker)
+        missing = [i for i, k in enumerate(found) if k is None]
+        if missing:
+            raise ValueError(f"no face found in images {missing}")
+        keypoints_5 = torch.stack(found)
+    k = astensor(keypoints_5, device=x.device, dtype=x.dtype).reshape(-1, 5, 2)
+    crops = torch.stack([align(im, kp) for im, kp in zip(x, k, strict=True)])
+    return coefficients(crops)[:, COEFFS["identity"]]

@@ -38,18 +38,29 @@ def _filterbank(nfilt: int, nfft: int, rate: int) -> torch.Tensor:
     return fb
 
 
-def mfcc(signal: torch.Tensor, rate: int = 16000, *, numcep: int = 13, nfilt: int = 26, nfft: int = 512,
-         winlen: float = 0.025, winstep: float = 0.01, preemph: float = 0.97, lifter: int = 22) -> torch.Tensor:
-    """MFCCs ``(frames, numcep)`` of a mono signal, exactly as ``python_speech_features.mfcc`` (its defaults:
-    rectangular 25 ms windows every 10 ms, 26 mel filters, liftering 22, c0 replaced by log frame energy).
-    The signal is used as given: SyncNet's pipeline passes 16-bit integer samples, not [-1, 1] floats."""
+def _frames_power(signal: torch.Tensor, rate: int, nfft: int, winlen: float, winstep: float,
+                  preemph: float) -> torch.Tensor:
     x = signal.to(torch.float64).flatten()
     x = torch.cat([x[:1], x[1:] - preemph * x[:-1]])
     flen, fstep = int(math.floor(winlen * rate + 0.5)), int(math.floor(winstep * rate + 0.5))
     n = 1 if len(x) <= flen else 1 + math.ceil((len(x) - flen) / fstep)
     x = torch.cat([x, x.new_zeros((n - 1) * fstep + flen - len(x))])
-    frames = x.unfold(0, flen, fstep)
-    pspec = torch.fft.rfft(frames, nfft).abs() ** 2 / nfft
+    return torch.fft.rfft(x.unfold(0, flen, fstep), nfft).abs() ** 2 / nfft
+
+
+def logfbank(signal: torch.Tensor, rate: int = 16000, *, nfilt: int = 26, nfft: int = 512, winlen: float = 0.025,
+             winstep: float = 0.01, preemph: float = 0.97) -> torch.Tensor:
+    """Log mel filterbank energies ``(frames, nfilt)``, exactly as ``python_speech_features.logfbank``."""
+    feat = _frames_power(signal, rate, nfft, winlen, winstep, preemph) @ _filterbank(nfilt, nfft, rate).T
+    return torch.where(feat == 0, _EPS, feat).log()
+
+
+def mfcc(signal: torch.Tensor, rate: int = 16000, *, numcep: int = 13, nfilt: int = 26, nfft: int = 512,
+         winlen: float = 0.025, winstep: float = 0.01, preemph: float = 0.97, lifter: int = 22) -> torch.Tensor:
+    """MFCCs ``(frames, numcep)`` of a mono signal, exactly as ``python_speech_features.mfcc`` (its defaults:
+    rectangular 25 ms windows every 10 ms, 26 mel filters, liftering 22, c0 replaced by log frame energy).
+    The signal is used as given: SyncNet's pipeline passes 16-bit integer samples, not [-1, 1] floats."""
+    pspec = _frames_power(signal, rate, nfft, winlen, winstep, preemph)
     energy = pspec.sum(1)
     energy = torch.where(energy == 0, _EPS, energy)
     feat = pspec @ _filterbank(nfilt, nfft, rate).T
