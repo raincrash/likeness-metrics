@@ -1,27 +1,97 @@
 name: test
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * 1"  # weekly, to catch breakage from new releases of torch, mediapipe and friends
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Only permissively licensed judges: ArcFace, Deep3DFace, Auto-AVSR, AV-HuBERT (non-commercial or research
+  # only) and SyncNet (terms unstated) are left out, so their tests skip here.
+  WEIGHTS: >-
+    inception-fid clip-vit-l-14-336 alexnet lpips-alex vgg16 lpips-vgg dists raft-large i3d-fvd
+    mediapipe-face-landmarker mediapipe-hand-landmarker
+
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.10", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - name: Lockfile is up to date
+        run: uv lock --check
+      - name: Ruff, at the version in uv.lock
+        run: uvx ruff@$(grep -A1 '^name = "ruff"' uv.lock | sed -n 's/version = "\(.*\)"/\1/p') check
+
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest  # Apple silicon
+            python: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - run: uv sync --python ${{ matrix.python }} --all-extras
-      # Judge weights for the parity tests, cached between runs (about 1.8 GB). Only permissively licensed ones:
-      # ArcFace, Deep3DFace, Auto-AVSR, AV-HuBERT (non-commercial or research only) and SyncNet (terms unstated) are
-      # left out, so their tests skip here.
+      # Judge weights for the parity tests, cached between runs (about 1.8 GB).
       - uses: actions/cache@v4
         with:
           path: ~/.cache/likeness-metrics
           key: judge-weights-${{ hashFiles('src/likeness_metrics/weights.py') }}
+          restore-keys: judge-weights-
       - name: Fetch judge weights (verified against pinned checksums; cached files are reused)
-        run: >-
-          uv run likeness-metrics weights fetch --accept-licence
-          inception-fid clip-vit-l-14-336 alexnet lpips-alex vgg16 lpips-vgg raft-large i3d-fvd
-          mediapipe-face-landmarker mediapipe-hand-landmarker
-      - run: uv run ruff check
-      - run: uv run pytest -rs
+        run: uv run likeness-metrics weights fetch --accept-licence $WEIGHTS
+      - name: Tests
+        run: uv run pytest -rs --durations=15
+
+  package:
+    # Build the wheel and install it the way a user would (no dev tools, no lockfile), then use it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv build
+      - name: The wheel holds code only (no weights, no data)
+        run: |
+          unzip -l dist/*.whl
+          if unzip -l dist/*.whl | grep -Ei '\.(pt|pth|onnx|task|bin|npz|png|jpg)$'; then exit 1; fi
+      - name: Core install, no extras
+        run: |
+          uv venv /tmp/core --python 3.12
+          VIRTUAL_ENV=/tmp/core uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+          VIRTUAL_ENV=/tmp/core uv pip install dist/*.whl
+          /tmp/core/bin/python -c "import likeness_metrics as lm, torch; x = torch.rand(2, 32, 32, 3, dtype=torch.float64); print(lm.appearance.psnr(x, x.clamp(0.1, 0.9)))"
+          /tmp/core/bin/likeness-metrics --help
+          /tmp/core/bin/likeness-metrics protocols
+          /tmp/core/bin/likeness-metrics weights list
+      - name: Each extra installs and imports
+        run: |
+          for extra in mediapipe arcface flow sharpness; do
+            uv venv /tmp/$extra --python 3.12
+            VIRTUAL_ENV=/tmp/$extra uv pip install "torch<2.15" "torchvision<0.30" --index-url https://download.pytorch.org/whl/cpu
+            VIRTUAL_ENV=/tmp/$extra uv pip install "$(ls dist/*.whl)[$extra]"
+          done
+          /tmp/mediapipe/bin/python -c "import mediapipe"
+          /tmp/arcface/bin/python -c "import onnx"
+          /tmp/flow/bin/python -c "import torchvision; from torchvision.models.optical_flow import raft_large"
+          /tmp/sharpness/bin/python -c "import skimage, torch, likeness_metrics as lm; print(lm.realism.cpbd(torch.rand(1, 128, 128, 3)))"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/likeness-metrics
+          key: judge-weights-smoke-${{ hashFiles('src/likeness_metrics/weights.py') }}
+      - name: End to end through the CLI (eval, table, compare)
+        run: |
+          /tmp/core/bin/likeness-metrics weights fetch --accept-licence alexnet lpips-alex
+          PATH=/tmp/core/bin:$PATH /tmp/core/bin/python scripts/ci_smoke.py /tmp/smoke
