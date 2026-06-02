@@ -90,3 +90,4 @@ def test_deep3dface_alignment_and_coefficients_match_the_reference(monkeypatch):
         a = net(ours[None].permute(0, 3, 1, 2))[0]
         b = net(ref_crop[None].permute(0, 3, 1, 2))[0]
     assert identity.cosine(a[:80], b[:80]).item() > 0.9999
+    assert identity.cosine(a[80:144], b[80:144]).item() > 0.999  # expression, for E-FID

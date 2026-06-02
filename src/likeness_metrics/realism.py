@@ -5,6 +5,12 @@ where no paired ground truth exists. All three compare *sets*, not individual im
 - KID: unbiased MMD with a cubic polynomial kernel on the same features, averaged over random subsets
   (Bińkowski et al. 2018). Less biased than FID at the few hundred images avatar papers usually have.
 - CMMD: MMD with a Gaussian kernel on CLIP ViT-L/14@336 embeddings (Jayasumana et al. 2024).
+- E-FID: Fréchet distance between Deep3DFaceRecon expression coefficients (``expression_features``), as
+  talking-head work (Hallo, EchoMimic, Loopy) reports it: are the output's expressions distributed like real ones?
+
+One per image, no reference set needed:
+
+- CPBD: cumulative probability of blur detection (Narvekar and Karam 2011), a no-reference sharpness score.
 
 ``features`` runs a judge over images; the distances take feature matrices ``(N, D)``.
 Statistics are in float64 on the CPU. FID matches pytorch-fid given the same features; KID follows clean-fid /
@@ -135,3 +141,99 @@ def features(images: Iterable, judge: str = "inception", *, device: str | torch.
         raise ValueError("no images")
     return torch.cat(out)
 
+
+
+def expression_features(images, keypoints_5=None, tracker=None) -> torch.Tensor:
+    """Deep3DFaceRecon expression coefficients ``(N, 64)`` (judge weights ``deep3dface``), for E-FID:
+    ``frechet_distance(expression_features(outputs), expression_features(real))``. Arguments as
+    ``identity.coefficients_3dmm``."""
+    from .identity import coefficients_3dmm  # noqa: PLC0415
+    from .judges.deep3dface import COEFFS  # noqa: PLC0415
+
+    return coefficients_3dmm(images, keypoints_5, tracker)[:, COEFFS["expression"]].cpu().double()
+
+
+#: CPBD constants (Narvekar and Karam 2011): edge-block threshold, fitting exponent, block size, and the just
+#: noticeable blur width for low (<= 50) and high block contrast.
+CPBD_THRESHOLD, CPBD_BETA, CPBD_BLOCK, CPBD_JNB = 0.002, 3.6, 64, (5.0, 3.0)
+
+
+def _side_width(image, rows, cols, step: int, rising: bool):
+    """Pixels from an edge to the extremum on one side (``step`` -1 left, +1 right), at most 101, as the
+    reference's search: it stops where the intensity stops changing in the edge's direction."""
+    import numpy as np  # noqa: PLC0415
+
+    w = image.shape[1]
+    done = np.zeros(len(rows), dtype=bool)
+    out = np.full(len(rows), 101)
+    for m in range(101):
+        i_in, i_out = cols + step * (1 + m), cols + step * (2 + m)
+        outside = (i_out < 0) | (i_out >= w)
+        d = image[rows, np.clip(i_out, 0, w - 1)] - image[rows, np.clip(i_in, 0, w - 1)]
+        stop = d >= 0 if rising == (step < 0) else d <= 0
+        hit = ~done & (outside | stop)
+        out[hit], done = m + 1, done | hit
+    return out
+
+
+def _edge_widths(sobel_edges, image):
+    """Marziliano edge widths along the row at vertical edges (the reference's quirks kept)."""
+    import numpy as np  # noqa: PLC0415
+
+    gy, gx = np.gradient(image)
+    vertical = np.where(gy == np.pi / 2, 90.0, 0.0)  # the reference's test; only exact pi / 2 counts
+    angle = np.where(gx != 0, np.arctan2(gy, gx) * (180 / np.pi), vertical)
+    widths = np.zeros(image.shape)
+    if not np.any(angle):
+        return widths
+    q = 45 * np.round(angle / 45)
+    h, w = image.shape
+    inner = np.zeros_like(sobel_edges, dtype=bool)
+    inner[1:-1, 1:-1] = sobel_edges[1:-1, 1:-1]
+    for rising, sel in ((False, inner & ((q == 180) | (q == -180))), (True, inner & (q == 0))):
+        rows, cols = np.nonzero(sel)
+        if not len(rows):
+            continue
+
+        widths[rows, cols] = _side_width(image, rows, cols, -1, rising) + _side_width(image, rows, cols, 1, rising)
+    return widths
+
+
+def cpbd(images) -> torch.Tensor:
+    """CPBD sharpness (higher is sharper, in [0, 1]) per image ``(..., H, W, 3)`` RGB or ``(..., H, W)`` grey,
+    in [0, 1]; equals the ``cpbd`` package (python-cpbd, a port of the authors' MATLAB code) on the same grey
+    image. RGB is turned into 8-bit grey (ITU-R 601 weights, rounded) as reading an image as greyscale does.
+    Only whole 64 x 64 blocks count, so crop to the face first. Needs ``likeness-metrics[sharpness]``
+    (scikit-image, for the Canny edges the reference uses)."""
+    import numpy as np  # noqa: PLC0415
+    from scipy.ndimage import convolve  # noqa: PLC0415
+    from skimage.feature import canny  # noqa: PLC0415
+
+    x = astensor(images)
+    if x.shape[-1] == 3 and x.ndim >= 3:
+        x = x @ torch.tensor([0.299, 0.587, 0.114], dtype=x.dtype, device=x.device)
+    lead, (h, w) = x.shape[:-2], x.shape[-2:]
+    grey = (x * 255).round().clamp(0, 255).reshape(-1, h, w).cpu().double().numpy()
+    sobel = np.array([[1, 2, 1], [0, 0, 0], [-1, -2, -1]], dtype=np.float64).T / 8  # skimage HSOBEL, normalised
+    out = []
+    for im in grey:
+        strength = convolve(im, sobel) ** 2
+        strength[strength <= 2 * np.sqrt(np.mean(strength))] = 0
+        z_c, z_r = np.zeros((h, 1)), np.zeros((1, w))
+        thin = ((strength > np.c_[z_c, strength[:, :-1]]) & (strength > np.c_[strength[:, 1:], z_c])) | (
+            (strength > np.r_[z_r, strength[:-1]]) & (strength > np.r_[strength[1:], z_r]))
+        widths, edges = _edge_widths(thin, im), canny(im)
+        hist, total = np.zeros(101), 0
+        b = CPBD_BLOCK
+        for i in range(h // b):
+            for j in range(w // b):
+                blk = (slice(b * i, b * (i + 1)), slice(b * j, b * (j + 1)))
+                if np.count_nonzero(edges[blk]) <= b * b * CPBD_THRESHOLD:
+                    continue
+                bw = widths[blk][widths[blk] != 0]
+                jnb = CPBD_JNB[0] if int(im[blk].max() - im[blk].min()) <= 50 else CPBD_JNB[1]
+                p = 1 - np.exp(-np.abs(bw / jnb) ** CPBD_BETA)
+                np.add.at(hist, np.round(p * 100).astype(int), 1)
+                total += len(bw)
+        out.append(hist[:64].sum() / total if total else 0.0)
+    return torch.tensor(out, dtype=torch.float64).reshape(lead)

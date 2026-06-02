@@ -32,6 +32,12 @@ stated; MPS runs in float32 and is tested with looser tolerances.
 | Deep3DFaceRecon (3DMM identity) | sicxu/Deep3DFaceRecon_pytorch `align_img` + `ReconNetWrapper`, same weights, 10 real frames | crops: mean abs. difference ≤ 0.0008; identity coefficients: cosine ≥ 0.99995 | `test_identity.py` |
 | Auto-AVSR visual encoder (LipScore) | KeyFace's `evaluation/auto_avsr` ESPnet `Encoder`, same weights | 0.0 in float64 (test: 1e-9) | `test_speech.py` |
 | Log filterbank | `python_speech_features.logfbank` | 1e-14 | `test_speech.py` |
+| MS-SSIM | `pytorch_msssim.ms_ssim` 1.0, its own window in float64 | 1e-12 | `test_appearance.py` |
+| DISTS | the authors' `DISTS_pytorch.DISTS`, same VGG16 and alpha/beta, float64 | 1e-12 | `test_appearance.py` |
+| CPBD | `cpbd` 1.0.7 (python-cpbd, a port of the authors' MATLAB code), same 8-bit grey image | 1e-12 on synthetic and real frames | `test_realism.py` |
+| E-FID features | Deep3DFaceRecon expression coefficients from the reference repo's alignment and network (see the Deep3DFace row) | cosine ≥ 0.999; Fréchet distance as FID's | `test_identity.py`, `test_realism.py` |
+| Blink detection | MediaPipe's eyeBlink blendshapes on syncnet_python's demo clip; blinks counted by eye on INSTA (head turns) | same 11 blinks; the 12 seen by eye | `test_dynamics.py` |
+| Head-pose diversity | known rotations built from yaw, pitch, roll | 1e-9 ° | `test_dynamics.py` |
 | AV-HuBERT Large (AVS_u, AVS_m, AVS_v) | facebookresearch/av_hubert `extract_finetune` under fairseq (afc77bd), same weights, SyncNet demo clip (100 frames): video only, audio only, both | 2e-6 (fairseq computes GELU and softmax in float32 even in a float64 model) | `test_speech.py` |
 | AV-HuBERT audio input | av_hubert's `hubert_dataset` (logfbank, 4-frame stacking, per-frame layer norm) | 1e-6 (the reference keeps float32) | `test_speech.py` |
 

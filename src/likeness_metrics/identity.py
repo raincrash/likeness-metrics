@@ -93,11 +93,11 @@ def keypoints_3dmm(images, tracker=None) -> list[torch.Tensor | None]:
     return [None if f is None else five(f.landmarks[:, :2]) for f in read(images, tracker)]
 
 
-def embed_3dmm(images, keypoints_5=None, tracker=None) -> torch.Tensor:
-    """Deep3DFaceRecon identity coefficients ``(N, 80)`` of images ``(N, H, W, 3)`` in [0, 1]; compare them
-    with ``csim``, ``drift`` or ``cross_view``. ``keypoints_5`` ``(N, 5, 2)``: eye centres, nose tip, mouth
-    corners (image-left first), in pixels; from the MediaPipe judge when omitted."""
-    from .judges.deep3dface import COEFFS, align, coefficients  # noqa: PLC0415
+def coefficients_3dmm(images, keypoints_5=None, tracker=None) -> torch.Tensor:
+    """All 257 Deep3DFaceRecon coefficients ``(N, 257)`` of images ``(N, H, W, 3)`` in [0, 1] (slices in
+    ``judges.deep3dface.COEFFS``). ``keypoints_5`` ``(N, 5, 2)``: eye centres, nose tip, mouth corners
+    (image-left first), in pixels; from the MediaPipe judge when omitted."""
+    from .judges.deep3dface import align, coefficients  # noqa: PLC0415
 
     x = astensor(images)
     if x.ndim == 3:
@@ -110,4 +110,12 @@ def embed_3dmm(images, keypoints_5=None, tracker=None) -> torch.Tensor:
         keypoints_5 = torch.stack(found)
     k = astensor(keypoints_5, device=x.device, dtype=x.dtype).reshape(-1, 5, 2)
     crops = torch.stack([align(im, kp) for im, kp in zip(x, k, strict=True)])
-    return coefficients(crops)[:, COEFFS["identity"]]
+    return coefficients(crops)
+
+
+def embed_3dmm(images, keypoints_5=None, tracker=None) -> torch.Tensor:
+    """Deep3DFaceRecon identity coefficients ``(N, 80)`` of images ``(N, H, W, 3)`` in [0, 1]; compare them
+    with ``csim``, ``drift`` or ``cross_view``. Arguments as ``coefficients_3dmm``."""
+    from .judges.deep3dface import COEFFS  # noqa: PLC0415
+
+    return coefficients_3dmm(images, keypoints_5, tracker)[:, COEFFS["identity"]]

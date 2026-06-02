@@ -59,16 +59,20 @@ def flicker(frames, reference=None, *, device: str | torch.device = "cpu", occlu
     return errs[valid].mean()
 
 
-def tlp(pred, gt, *, net: str = "alex") -> torch.Tensor:
+def tlp(pred, gt, *, net: str = "alex", batch_size: int = 16) -> torch.Tensor:
     """tLP (TecoGAN, Chu et al. 2020): mean over transitions of ``|LPIPS(p_t, p_{t-1}) - LPIPS(g_t, g_{t-1})|``,
     for videos ``(T, H, W, 3)``. Zero when the output changes between frames exactly as much, perceptually, as
-    the ground truth does. (TecoGAN prints it x 100.)"""
+    the ground truth does. (TecoGAN prints it x 100.) ``batch_size`` transitions go through LPIPS at a time."""
     from .appearance import lpips  # noqa: PLC0415
 
     p, g = pair(pred, gt)
     if p.shape[0] < 2:
         raise ValueError("need two videos of the same shape with at least 2 frames")
-    return (lpips(p[1:], p[:-1], net=net) - lpips(g[1:], g[:-1], net=net)).abs().mean()
+    d = []
+    for s in range(1, p.shape[0], batch_size):
+        e = min(s + batch_size, p.shape[0])
+        d.append((lpips(p[s:e], p[s - 1:e - 1], net=net) - lpips(g[s:e], g[s - 1:e - 1], net=net)).abs())
+    return torch.cat(d).mean()
 
 
 def fvd_features(clips, *, device: str | torch.device = "cpu") -> torch.Tensor:

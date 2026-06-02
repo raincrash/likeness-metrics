@@ -25,8 +25,9 @@ when you accepted the licence. For scripts and CI, `--accept-licence` skips the 
 | `i3d-fvd` | FVD | StyleGAN-V's TorchScript Kinetics-400 I3D (Dropbox link from its code) | Apache-2.0 |
 | `alexnet` + `lpips-alex` | LPIPS (alex) | torchvision ImageNet AlexNet; LPIPS v0.1 linear layers | BSD-3 / BSD-2; trained on ImageNet, whose terms are unclear for commercial use |
 | `vgg16` + `lpips-vgg` | LPIPS (vgg) | torchvision ImageNet VGG16; LPIPS v0.1 linear layers | BSD-3 / BSD-2; trained on ImageNet, whose terms are unclear for commercial use |
+| `vgg16` + `dists` | DISTS | torchvision ImageNet VGG16; DISTS alpha/beta from [dingkeyan93/DISTS](https://github.com/dingkeyan93/DISTS) | BSD-3 / MIT; trained on ImageNet, whose terms are unclear for commercial use |
 | `mediapipe-hand-landmarker` | hand motion (dynamics) | [MediaPipe](https://ai.google.dev/edge/mediapipe) Hand Landmarker `.task` | Apache-2.0 |
-| `deep3dface` | 3DMM identity similarity | [Deep3DFaceRecon_pytorch](https://github.com/sicxu/Deep3DFaceRecon_pytorch) `epoch_20.pth` (Google Drive) | MIT code; weights trained with BFM 2009 and non-commercial datasets: **research only** |
+| `deep3dface` | 3DMM identity similarity, E-FID | [Deep3DFaceRecon_pytorch](https://github.com/sicxu/Deep3DFaceRecon_pytorch) `epoch_20.pth` (Google Drive) | MIT code; weights trained with BFM 2009 and non-commercial datasets: **research only** |
 | `auto-avsr-vsr` | LipScore | [Auto-AVSR](https://github.com/mpc001/auto_avsr) `vsr_trlrs2lrs3vox2avsp_base.pth` (Google Drive) | Apache-2.0 code; trained on LRS2, LRS3, VoxCeleb2, AVSpeech: **research only** |
 | `avhubert-large-vsr` | AVS_u, AVS_m, AVS_v | [AV-HuBERT](https://github.com/facebookresearch/av_hubert) `large_vox_433h.pt` (5.7 GB) | [AV-HuBERT License](https://github.com/facebookresearch/av_hubert/blob/main/LICENSE): **non-commercial research only** |
 

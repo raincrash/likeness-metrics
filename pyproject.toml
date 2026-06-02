@@ -15,12 +15,15 @@ dependencies = [
 [dependency-groups]
 # Reference implementations used only by parity tests.
 dev = [
+    "cpbd>=1.0.7",
+    "dists-pytorch>=0.1",
     "lpips>=0.1.4",
     "onnxruntime>=1.23.2",
     "open-clip-torch>=4.2.2",
     "pytest>=8",
     "python-speech-features>=0.6",
     "pytorch-fid>=0.3",
+    "pytorch-msssim>=1.0",
     "ruff>=0.8",
     "scikit-image>=0.24",
     "scipy>=1.11",
@@ -35,6 +38,10 @@ mediapipe = [
 ]
 arcface = [
     "onnx>=1.16",
+]
+sharpness = [
+    # CPBD uses scikit-image's Canny edges, as the reference does.
+    "scikit-image>=0.24",
 ]
 flow = [
     "torchvision>=0.17",

@@ -83,3 +83,47 @@ def test_l1_mse_and_regions():
     out = appearance.by_region(appearance.psnr, pred, gt, {"full": None, "box": mask})
     assert out["full"].item() == pytest.approx(appearance.psnr(pred, gt).item())
     assert out["box"].item() == pytest.approx(appearance.psnr(pred, gt, mask).item())
+
+
+def _pair(h=200, w=177, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    a = torch.rand(2, 3, h, w, generator=g, dtype=torch.float64)
+    return a, (a + 0.1 * torch.randn(a.shape, generator=g, dtype=torch.float64)).clamp(0, 1)
+
+
+def test_ms_ssim_matches_pytorch_msssim():
+    from pytorch_msssim import ms_ssim
+    a, b = _pair()
+    t = torch.arange(11, dtype=torch.float64) - 5
+    win = torch.exp(-(t**2) / (2 * 1.5**2))
+    win = (win / win.sum()).view(1, 1, -1).repeat(3, 1, 1)  # its own kernel, in float64
+    want = ms_ssim(a, b, data_range=1.0, size_average=False, win=win[:, None])
+    got = appearance.ms_ssim(a.permute(0, 2, 3, 1), b.permute(0, 2, 3, 1))
+    np.testing.assert_allclose(got.numpy(), want.numpy(), atol=1e-12)
+    assert appearance.ms_ssim(a.permute(0, 2, 3, 1), a.permute(0, 2, 3, 1)).tolist() == pytest.approx([1, 1])
+    with pytest.raises(ValueError, match="160"):
+        appearance.ms_ssim(torch.zeros(160, 300, 3), torch.zeros(160, 300, 3))
+
+
+def test_dists_matches_the_authors_package(monkeypatch):
+    """``DISTS_pytorch.DISTS`` with the same VGG16 and alpha/beta, both in float64."""
+    from conftest import needs_weights
+    needs_weights("vgg16", "dists")
+    torchvision = pytest.importorskip("torchvision")
+    import DISTS_pytorch.DISTS_pt as ref_mod
+
+    from likeness_metrics import weights
+    from likeness_metrics.judges import dists as judge
+    vgg = torchvision.models.vgg16()
+    vgg.load_state_dict(torch.load(weights.path("vgg16"), weights_only=True))
+    monkeypatch.setattr(ref_mod.models, "vgg16", lambda **_: vgg)  # no download: the fetched file
+    ref = ref_mod.DISTS(load_weights=False)
+    ab = torch.load(weights.path("dists"), weights_only=True)
+    ref.alpha.data, ref.beta.data = ab["alpha"], ab["beta"]
+    ref = ref.double().eval()
+    judge.load.cache_clear()
+    a, b = _pair(96, 80)
+    got = appearance.dists(a.permute(0, 2, 3, 1), b.permute(0, 2, 3, 1))
+    np.testing.assert_allclose(got.numpy(), ref(a, b).detach().numpy(), atol=1e-12)
+    assert appearance.dists(a.permute(0, 2, 3, 1), a.permute(0, 2, 3, 1)).abs().max() < 1e-12
+    judge.load.cache_clear()

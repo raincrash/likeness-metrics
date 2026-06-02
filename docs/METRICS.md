@@ -49,7 +49,9 @@ cameras, relighting against held-out lighting. All need **paired GT**; all take 
 |---|---|---|
 | PSNR (dB) | ↑ | `appearance.psnr(pred, gt, mask)` |
 | SSIM | ↑ | `appearance.ssim(pred, gt, mask)`, map: `appearance.ssim_map` |
+| MS-SSIM | ↑ | `appearance.ms_ssim(pred, gt)` |
 | LPIPS† | ↓ | `appearance.lpips(pred, gt, mask, net="alex" \| "vgg")` |
+| DISTS† | ↓ | `appearance.dists(pred, gt)` |
 | L1, MSE | ↓ | `appearance.l1`, `appearance.mse` |
 | per region | | `appearance.by_region(metric, pred, gt, regions.from_landmarks(...))` |
 | Oral LPIPS† | ↓ | `appearance.oral_lpips(pred, gt, gt_landmarks, net="alex" \| "vgg")` |
@@ -63,6 +65,13 @@ cameras, relighting against held-out lighting. All need **paired GT**; all take 
   avatar work, `alex` is the authors' default for evaluation; say which. With a mask it is the mean of LPIPS's
   spatial map inside the mask, so the network still sees context. Tools that black out the background before
   scoring get different numbers.
+- **MS-SSIM** (Wang et al. 2003) is SSIM over five scales, so coarse structure counts as well as fine
+  detail; it equals `pytorch_msssim.ms_ssim` (11-tap window without padding, its scale weights). Images must be
+  larger than 160 pixels on each side.
+- **DISTS** (Ding et al. 2020) compares VGG16† feature statistics instead of feature positions, so it
+  tolerates texture that is plausible but not pixel-aligned (hair, skin pores, teeth resampled by a neural
+  renderer) while still punishing blur and structural errors. Use it alongside LPIPS when outputs are sharp but
+  not pixel-exact.
 - **Regions.** Avatars fail in specific places: the mouth interior and teeth, the eyes. `regions.from_landmarks`
   builds face, mouth, mouth-interior and eye masks from ground-truth landmarks (MediaPipe 478 or 68-point), so
   every method is measured on the same pixels. `pixels=-3` shrinks them off silhouette edges. A mouth-interior
@@ -206,6 +215,8 @@ compare an output's numbers with the real video's (or the driver's, or footage o
 | lips, eyebrows | none | `dynamics.lips(face_lms, fps)`, `dynamics.brows(face_lms, fps)` |
 | each hand | none | `dynamics.hand(hand_lms, fps)`, tracks from `dynamics.hand_tracks(frames)` |
 | all at once | none | `dynamics.summary(face_lms, fps, hands=dynamics.hand_tracks(...))` |
+| blink rate and duration | none | `dynamics.blinks(face_lms, fps)` |
+| head-pose diversity (°) | none | `dynamics.pose_diversity([f.rotation for f in control.read(frames)])` |
 
 For a landmark track `x_t` `(T, K, 2)` in pixels at `fps`, normalised by a per-frame scale `s_t`:
 
@@ -220,6 +231,19 @@ in outer-eye-corner distances. **Lips** and **brows** are measured after removin
 fitted onto the first by a similarity on the rigid points (`dynamics.stabilise`). **Hands** use MediaPipe Hand
 Landmarker†'s 21 points, scaled by the palm (wrist to middle-finger knuckle). Handedness labels follow
 MediaPipe (they assume a mirrored image); they only need to be consistent within a video.
+
+**Blinks** use the eye aspect ratio (Soukupová and Čech 2016), `EAR = (|p2 − p6| + |p3 − p5|) / (2|p1 − p4|)`,
+averaged over both eyes. A frame is closed when its EAR is below 0.6 × the video's open-eye level (its 90th
+percentile), so the threshold adapts to face size; a blink is a run of closed frames up to 1 s. Give it 3D
+landmarks (MediaPipe's x, y, z): in 2D a turned head foreshortens the eye's width and the ratio balloons, up to
+4× on INSTA's head turns, which hides blinks. In 3D it holds steady. On syncnet_python's demo clip (frontal) it
+finds 11 blinks, the same 11 as MediaPipe's own eye-blink scores; on INSTA's first minute (head turns to 60°)
+it finds the 12 seen by eye, where the blendshapes find 9 and 2D EAR miscounts. People blink
+roughly 10–20 times a minute when talking; many avatars never blink, or blink on a timer.
+
+**Head-pose diversity** is the standard deviation over time of yaw, pitch and roll (degrees, from MediaPipe's
+head rotation), the spread SadTalker reports as "Diversity" with a different head-pose network. Compare it
+with the real video's: too low is a frozen head, too high a wobbly one.
 
 There is no reference implementation for these: the definitions above are the specification, and the tests
 check them on synthetic motion with known answers (constant velocity, sinusoids, head motion that must not
@@ -265,6 +289,8 @@ ground truth exists. These compare **sets**, so they give one number per run, wi
 | FID† | real set | ↓ | `realism.frechet_distance(realism.features(outputs), realism.features(real))` |
 | KID† | real set | ↓ | `realism.kernel_inception_distance(f_out, f_real)` |
 | CMMD† | real set | ↓ | `realism.cmmd(realism.features(outputs, "clip"), realism.features(real, "clip"))` |
+| E-FID† | real set | ↓ | `realism.frechet_distance(realism.expression_features(outputs), realism.expression_features(real))` |
+| CPBD sharpness | none | ↑ | `realism.cpbd(face_crops)`: one value per image |
 
 - **FID** uses the FID Inception network (identical to pytorch-fid's). Inputs are resized to 299 the
   pytorch-fid way by default, or with antialiasing (`resize="antialias"`, close to clean-fid). State which.
@@ -273,6 +299,15 @@ ground truth exists. These compare **sets**, so they give one number per run, wi
   handful of images).
 - **CMMD** (Jayasumana et al. 2024) is MMD with a Gaussian kernel on CLIP ViT-L/14@336† embeddings, with
   Google's reference kernel and preprocessing.
+- **E-FID** (as Hallo, EchoMimic and Loopy report it) is the Fréchet distance between the 64 expression
+  coefficients Deep3DFaceRecon† regresses for the outputs and for real frames: whether the avatar's
+  *expressions* are distributed like real ones, independent of rendering quality. Two halves of one real INSTA
+  video score 3.7; two interleaved samples of the same frames 0.03. With 64 dimensions it needs at least a
+  few hundred frames per set to be stable.
+- **CPBD** (Narvekar and Karam 2011) is a no-reference sharpness score: the share of edges whose width a viewer
+  would not notice as blur. Talking-head papers (MakeItTalk, SadTalker and many since) report it because
+  generated faces are often soft. It equals the `cpbd` package on the same 8-bit grey image; only whole 64 × 64
+  blocks count, so score face crops of the same size for every method. Needs `likeness-metrics[sharpness]`.
 - Compare methods only on the same number of images.
 
 ## Tracking

@@ -1,6 +1,7 @@
 """Motion dynamics on synthetic motion with known speed and acceleration, and MediaPipe's hand judge."""
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -115,3 +116,80 @@ def test_summary_keys():
     s = dynamics.summary(x, FPS)
     assert set(s) == {"head", "lips", "brows"} and s["head"]["frames"] == 5
     assert regions.OUTER_EYE_CORNERS["mediapipe"] == (33, 263)
+
+
+def test_blinks_count_runs_of_closed_eyes():
+    fps = 25
+    ear = torch.full((25 * 60,), 0.3, dtype=torch.float64)  # one minute, eyes open
+    for start, length in ((100, 4), (500, 6), (900, 3), (1200, 50)):  # three blinks; 2 s closed is no blink
+        ear[start:start + length] = 0.1
+    ear[300] = float("nan")
+    s = dynamics.blinks(ear, fps)
+    assert s.blinks == 3 and s.rate == pytest.approx(3 / ((25 * 60 - 1) / fps / 60))
+    assert s.duration == pytest.approx((4 + 6 + 3) / 3 / fps) and s.open_ear == pytest.approx(0.3)
+    assert math.isnan(dynamics.blinks(torch.full((50,), 0.3, dtype=torch.float64), fps).duration)
+
+
+def test_eye_aspect_ratio_on_a_drawn_eye():
+    lm = torch.zeros(1, 68, 2, dtype=torch.float64)
+    for eye in (range(36, 42), range(42, 48)):  # corners 4 apart, lids 1 above and below: EAR = (2 + 2) / 8
+        i = list(eye)
+        lm[0, i] = torch.tensor([[0, 0], [1, -1], [3, -1], [4, 0], [3, 1], [1, 1]], dtype=torch.float64)
+    assert dynamics.eye_aspect_ratio(lm, "68").item() == pytest.approx(0.5)
+
+
+def test_pose_diversity_recovers_angle_spread():
+    t = torch.linspace(0, 2 * math.pi, 200, dtype=torch.float64)
+    yaw, pitch, roll = 20 * torch.sin(t), 5 * torch.cos(t), torch.zeros_like(t)
+
+    def rot(axis: int, deg: torch.Tensor) -> torch.Tensor:
+        c, s = torch.cos(torch.deg2rad(deg)), torch.sin(torch.deg2rad(deg))
+        r = torch.eye(3, dtype=torch.float64).repeat(len(deg), 1, 1)
+        i, j = [k for k in range(3) if k != axis]
+        r[:, i, i], r[:, j, j], r[:, i, j], r[:, j, i] = c, c, -s, s
+        return r if axis != 1 else r.transpose(1, 2)
+
+    r = rot(2, roll) @ rot(1, yaw) @ rot(0, pitch)
+    np.testing.assert_allclose(dynamics.euler_angles(r).numpy(), torch.stack([yaw, pitch, roll], -1).numpy(),
+                               atol=1e-9)
+    d = dynamics.pose_diversity(r)
+    assert d["yaw"] == pytest.approx(yaw.std().item()) and d["pitch"] == pytest.approx(pitch.std().item())
+    assert d["roll"] == pytest.approx(0, abs=1e-9)
+
+
+def test_blinks_agree_with_mediapipe_blink_scores_on_the_demo_clip():
+    """On syncnet_python's demo clip (see test_speech.py), the EAR blinks are the runs where MediaPipe's own
+    eyeBlink blendshapes pass 0.5: 11 of each."""
+    from pathlib import Path
+
+    from likeness_metrics import control
+    from likeness_metrics._io import list_images, read_rgb
+    from likeness_metrics.judges.mediapipe import BLENDSHAPES
+    needs_weights("mediapipe-face-landmarker")
+    demo = Path.home() / ".cache" / "likeness-metrics" / "testdata" / "syncnet-demo" / "frames"
+    if not demo.exists():
+        pytest.skip("syncnet demo clip not on this machine")
+    faces = control.read([read_rgb(p) for p in list_images(demo)])
+    lm = torch.stack([f.landmarks.double() for f in faces])
+    bs = torch.stack([f.blendshapes for f in faces])
+    shut = ((bs[:, BLENDSHAPES.index("eyeBlinkLeft")] + bs[:, BLENDSHAPES.index("eyeBlinkRight")]) / 2 > 0.5)
+    runs = int((shut[1:] & ~shut[:-1]).sum() + shut[0])
+    assert dynamics.blinks(lm, 25).blinks == dynamics.blinks(lm[..., :2], 25).blinks == runs == 11
+
+
+def test_blinks_survive_head_turns_with_3d_landmarks():
+    """INSTA person_0004's first minute turns the head up to 60 degrees. Checked by eye, it holds 11 clear
+    blinks and one borderline; 3D EAR finds those 12 at any threshold from 0.5 to 0.6. 2D EAR balloons on the
+    turns and miscounts, and MediaPipe's blendshapes miss the blinks on turned heads (9)."""
+    from conftest import INSTA
+
+    from likeness_metrics import control
+    from likeness_metrics._io import list_images, read_rgb
+    needs_weights("mediapipe-face-landmarker")
+    if not Path(INSTA).exists():
+        pytest.skip("INSTA test data not on this machine")
+    faces = control.read([read_rgb(p) for p in list_images(INSTA)[:1500]])
+    lm = torch.stack([f.landmarks.double() if f else torch.full((478, 3), float("nan"), dtype=torch.float64)
+                      for f in faces])
+    assert all(dynamics.blinks(lm, 25, ratio=r).blinks == 12 for r in (0.5, 0.55, 0.6))
+    assert dynamics.blinks(lm[..., :2], 25).blinks != 12

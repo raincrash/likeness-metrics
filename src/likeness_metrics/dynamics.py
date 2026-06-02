@@ -20,6 +20,16 @@ Groups (MediaPipe's 478 landmarks, or ``scheme="68"``):
 - **lips** and **brows**: their points after removing head motion: every frame is fitted onto the first
   frame by a similarity on the rigid points, and the fit applied to the whole face (``stabilise``);
 - **hands**: MediaPipe Hand Landmarker's 21 points per hand, scale = wrist to middle-finger knuckle (0 to 9).
+
+Two more descriptions of natural motion:
+
+- **blinks** (``blinks``): the eye aspect ratio (Soukupová and Čech 2016) per frame, ``EAR = (|p2 - p6| +
+  |p3 - p5|) / (2 |p1 - p4|)`` averaged over both eyes; a frame is closed when its EAR is below ``ratio``
+  (0.6) times the video's open-eye level (its 90th percentile), and a blink is a run of closed frames at most
+  1 s long. Reported as blinks per minute and mean blink duration. People blink roughly 10-20 times a minute
+  when talking; avatars often never do, or blink mechanically.
+- **head-pose diversity** (``pose_diversity``): the standard deviation over time of yaw, pitch and roll in
+  degrees (SadTalker's "Diversity" measures the same spread, with a different head-pose network).
 """
 
 from __future__ import annotations
@@ -164,3 +174,91 @@ def summary(face_seq=None, fps: float = 25.0, *, hands: dict | None = None,
     for label, tr in (hands or {}).items():
         out[f"hand_{label.lower()}"] = hand(tr, fps).to_dict()
     return out
+
+
+#: Eye-aspect-ratio points per eye (p1 .. p6: outer corner, two upper lid points, inner corner, two lower lid
+#: points, matching the 68-point order).
+EYES = {
+    "mediapipe": ([33, 160, 158, 133, 153, 144], [362, 385, 387, 263, 373, 380]),
+    "68": ([36, 37, 38, 39, 40, 41], [42, 43, 44, 45, 46, 47]),
+}
+
+
+@dataclass(frozen=True)
+class BlinkStats:
+    """``rate``: blinks per minute; ``duration``: mean blink length in seconds (NaN without blinks);
+    ``blinks``: how many; ``open_ear``: the open-eye EAR level the threshold was set from."""
+
+    rate: float
+    duration: float
+    blinks: int
+    open_ear: float
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def eye_aspect_ratio(seq, scheme: str = "mediapipe") -> torch.Tensor:
+    """EAR per frame ``(T,)``, the mean of both eyes, from landmarks ``(T, K, 2|3)``; NaN where missing.
+
+    Pass 3D landmarks when you have them (MediaPipe's z is scaled like x): in 2D, a turned head foreshortens the
+    eye's width and the ratio balloons (to 4x on INSTA's head turns), which hides blinks; in 3D it holds steady.
+    """
+    x = astensor(seq)
+    if x.ndim != 3 or x.shape[-1] not in (2, 3):
+        raise ValueError(f"need a landmark track (T, K, 2|3), got {tuple(x.shape)}")
+
+    def ear(idx: list[int]) -> torch.Tensor:
+        p = x[:, idx]
+        dist = lambda a, b: torch.linalg.vector_norm(p[:, a] - p[:, b], dim=-1)  # noqa: E731
+        return (dist(1, 5) + dist(2, 4)) / (2 * dist(0, 3))
+
+    left, right = EYES[scheme]
+    return (ear(left) + ear(right)) / 2
+
+
+def blinks(seq, fps: float, scheme: str = "mediapipe", *, ratio: float = 0.6,
+           max_duration: float = 1.0) -> BlinkStats:
+    """Blink rate and duration from a face track ``(T, K, 2|3)`` (or an EAR series ``(T,)``) at ``fps``.
+
+    A blink is a run of frames, at most ``max_duration`` long, whose EAR falls below ``ratio`` times the open-eye
+    level (the 90th percentile of the clip). Give 3D landmarks for footage with head turns (``eye_aspect_ratio``).
+    """
+    x = astensor(seq)
+    ear = x if x.ndim == 1 else eye_aspect_ratio(x, scheme)
+    ok = torch.isfinite(ear)
+    if ok.sum() < 2:
+        raise ValueError("need at least two frames with eyes")
+    level = torch.quantile(ear[ok], 0.9).item()
+    closed = (ear < ratio * level) & ok
+    runs, start = [], None
+    for t, c in enumerate(closed.tolist() + [False]):
+        if c and start is None:
+            start = t
+        elif not c and start is not None:
+            runs.append(t - start)
+            start = None
+    runs = [r for r in runs if r / fps <= max_duration]
+    minutes = int(ok.sum()) / fps / 60
+    return BlinkStats(len(runs) / minutes, sum(runs) / len(runs) / fps if runs else float("nan"), len(runs), level)
+
+
+def euler_angles(rotations) -> torch.Tensor:
+    """Yaw, pitch, roll in degrees ``(..., 3)`` of rotation matrices ``(..., 3, 3)``, for ``R = Rz(roll)
+    Ry(yaw) Rx(pitch)``."""
+    r = astensor(rotations)
+    pitch = torch.atan2(r[..., 2, 1], r[..., 2, 2])
+    yaw = torch.asin((-r[..., 2, 0]).clamp(-1, 1))
+    roll = torch.atan2(r[..., 1, 0], r[..., 0, 0])
+    return torch.rad2deg(torch.stack([yaw, pitch, roll], dim=-1))
+
+
+def pose_diversity(rotations) -> dict[str, float]:
+    """Standard deviation over time of yaw, pitch and roll (degrees) of head rotations ``(T, 3, 3)`` (e.g.
+    ``judges.mediapipe.Face.rotation``), and their mean as ``"mean"``. Frames with NaN are skipped."""
+    a = euler_angles(rotations)
+    a = a[torch.isfinite(a).all(-1)]
+    if len(a) < 2:
+        raise ValueError("need at least two head rotations")
+    sd = a.std(dim=0)
+    return {"yaw": sd[0].item(), "pitch": sd[1].item(), "roll": sd[2].item(), "mean": sd.mean().item()}

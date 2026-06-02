@@ -52,8 +52,17 @@ REGISTRY: dict[str, Weight] = {w.name: w for w in [
     Weight(
         name="vgg16", url="https://download.pytorch.org/models/vgg16-397923af.pth",
         licence=_TORCHVISION, licence_url="https://github.com/pytorch/vision/blob/main/LICENSE",
-        commercial=None, used_by="LPIPS (vgg) backbone",
+        commercial=None, used_by="LPIPS (vgg) and DISTS backbone",
         sha256="397923af8e79cdbb6a7127f12361acd7a2f83e06b05044ddf496e83de57a5bf0",
+    ),
+    Weight(
+        name="dists",
+        url="https://raw.githubusercontent.com/dingkeyan93/DISTS/da720e8aba80f2addfb25400d522e630a135416d/"
+            "DISTS_pytorch/weights.pt",
+        licence="MIT (dingkeyan93/DISTS); used with torchvision's ImageNet VGG16 (`vgg16`)",
+        licence_url="https://github.com/dingkeyan93/DISTS/blob/master/LICENSE",
+        commercial=True, used_by="DISTS",
+        sha256="f5e65c96230b7f6ca995691647d482237e4cab8a50c5c4a5784f219ef0748218",
     ),
     Weight(
         name="lpips-alex",
@@ -117,7 +126,7 @@ REGISTRY: dict[str, Weight] = {w.name: w for w in [
         licence="MIT code (sicxu/Deep3DFaceRecon_pytorch); weights trained with the Basel Face Model 2009 on "
                 "CelebA, LFW, 300W-LP, IJB-A, LS3D-W and FFHQ, whose terms are non-commercial: research use only",
         licence_url="https://github.com/sicxu/Deep3DFaceRecon_pytorch#license",
-        commercial=False, used_by="3DMM identity similarity (Deep3DFace)",
+        commercial=False, used_by="3DMM identity similarity, E-FID (Deep3DFace)",
         sha256="6d17a6b23457b521801baae583cb6a58f7238fe6721fc3d65d76407460e9149b",
     ),
     Weight(

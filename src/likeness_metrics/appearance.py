@@ -138,6 +138,62 @@ def lpips(pred, gt, mask=None, net: str = "alex", data_range: float = 1.0) -> to
     return (d * m).sum(dim=(-2, -1)) / m.sum(dim=(-2, -1))
 
 
+#: MS-SSIM's scale weights (Wang, Simoncelli and Bovik 2003), finest first.
+MS_SSIM_WEIGHTS = (0.0448, 0.2856, 0.3001, 0.2363, 0.1333)
+
+
+def ms_ssim(pred, gt, data_range: float = 1.0) -> torch.Tensor:
+    """Multi-scale SSIM (higher is better), as in Wang et al. 2003 and ``pytorch_msssim.ms_ssim``.
+
+    Five scales: an 11-tap Gaussian window (sigma 1.5) applied without padding, contrast-structure terms at the
+    four finer scales and the full SSIM at the coarsest, each clipped at 0, combined with ``MS_SSIM_WEIGHTS``;
+    2 x 2 average pooling between scales. Computed per channel, then averaged. Images must be larger than 160
+    pixels on each side.
+    """
+    p, g = _images(pred, gt)
+    *lead, h, w, c = p.shape
+    if min(h, w) <= 160:
+        raise ValueError(f"MS-SSIM needs images larger than 160 pixels on each side, got {h} x {w}")
+    x, y = (t.reshape(-1, h, w, c).permute(0, 3, 1, 2).reshape(-1, 1, h, w) for t in (p, g))
+    t = torch.arange(11, dtype=p.dtype, device=p.device) - 5
+    k = torch.exp(-(t**2) / (2 * 1.5**2))
+    k = k / k.sum()
+    c1, c2 = (0.01 * data_range) ** 2, (0.03 * data_range) ** 2
+
+    def blur(z: torch.Tensor) -> torch.Tensor:
+        return F.conv2d(F.conv2d(z, k.view(1, 1, 1, -1)), k.view(1, 1, -1, 1))
+
+    terms = []
+    for level in range(len(MS_SSIM_WEIGHTS)):
+        mx, my = blur(x), blur(y)
+        sx, sy, sxy = blur(x * x) - mx**2, blur(y * y) - my**2, blur(x * y) - mx * my
+        cs = (2 * sxy + c2) / (sx + sy + c2)
+        if level < len(MS_SSIM_WEIGHTS) - 1:
+            terms.append(cs.flatten(1).mean(-1).clamp_min(0))
+            pad = [s % 2 for s in x.shape[-2:]]
+            x, y = (F.avg_pool2d(z, 2, padding=pad) for z in (x, y))
+        else:
+            terms.append((((2 * mx * my + c1) / (mx**2 + my**2 + c1)) * cs).flatten(1).mean(-1).clamp_min(0))
+    wts = torch.tensor(MS_SSIM_WEIGHTS, dtype=p.dtype, device=p.device)
+    out = torch.prod(torch.stack(terms) ** wts[:, None], dim=0)  # (N * C,)
+    return out.view(-1, c).mean(-1).reshape(lead)
+
+
+def dists(pred, gt, data_range: float = 1.0) -> torch.Tensor:
+    """DISTS distance (Ding et al. 2020; lower is better): structure and texture similarity of VGG16 features,
+    so it tolerates texture resampling (hair, skin pores) that LPIPS and SSIM punish. Equals the authors'
+    ``DISTS_pytorch.DISTS()(pred, gt)``. Needs the ``vgg16`` and ``dists`` weights."""
+    from .judges.dists import load  # noqa: PLC0415
+
+    p, g = _images(pred, gt)
+    *lead, h, w, c = p.shape
+    if c != 3:
+        raise ValueError(f"DISTS needs RGB images, got {c} channels")
+    model = load(p.device, p.dtype)
+    nchw = lambda x: (x / data_range).reshape(-1, h, w, 3).permute(0, 3, 1, 2)  # noqa: E731
+    return model(nchw(p), nchw(g)).reshape(lead)
+
+
 #: Resolution the oral box is resampled to before LPIPS, so the score doesn't depend on the video's resolution.
 ORAL_SIZE = 128
 
