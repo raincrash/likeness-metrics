@@ -143,6 +143,9 @@ output and the driving frame are both read by the same judge and the readings co
   whether the expression and motion were transferred. `regions=` gives one value per landmark group.
 - When a ground truth exists (synthetic data, mocap), compare known parameters directly with
   `expression_distance` and `rotation_angle`.
+- `control.read` takes a list of *images* (one reading each) and `compare_faces` one pair, so
+  `compare_faces(*control.read([output, driver]))` scores a single frame pair; for videos, loop over frames
+  (as `cross-reenact-v1` does) rather than passing two clips.
 
 ## Speech
 
@@ -183,7 +186,9 @@ output and the driving frame are both read by the same judge and the readings co
 - **LVE** (FaceFormer, CodeTalker): per frame the largest lip-vertex error, averaged over frames; squared L2
   by default, as their code computes it. **FDD** (CodeTalker): how much the variation over time of upper-face
   motion differs between ground truth and prediction. Lip and upper-face vertex indices are inputs, since they
-  come with each dataset's licence.
+  come with each dataset's licence. FDD keeps CodeTalker's sign (ground truth minus prediction), so a method
+  that *overshoots* upper-face motion goes negative and would rank best under "lower is better"; when
+  predictions might over-move, compare |FDD| rather than the signed value.
 
 ## Temporal
 
@@ -198,7 +203,9 @@ output and the driving frame are both read by the same judge and the readings co
 
 - **Flicker** (Lai et al. 2018): each frame against the previous one carried along the motion (RAFT† optical
   flow), occluded pixels masked by a forward-backward check. Take the motion from the ground truth when you
-  have it, so a method can't lower its score by also getting the motion wrong.
+  have it, so a method can't lower its score by also getting the motion wrong. Smoothness alone also wins it:
+  a static or blurred clip scores better than the real video, so read it next to a sharpness or fidelity
+  metric, never alone.
 - **tLP** (TecoGAN): whether the output changes between frames as much, perceptually, as the ground truth does.
 - **FVD** uses StyleGAN-V's I3D† and its preprocessing (8-bit frames, the network's own resize to 224, biased
   covariance), on 16-frame clips. Like FID, it is biased at small set sizes.
@@ -308,6 +315,8 @@ ground truth exists. These compare **sets**, so they give one number per run, wi
   would not notice as blur. Talking-head papers (MakeItTalk, SadTalker and many since) report it because
   generated faces are often soft. It equals the `cpbd` package on the same 8-bit grey image; only whole 64 × 64
   blocks count, so score face crops of the same size for every method. Needs `likeness-metrics[sharpness]`.
+  Like any edge-based sharpness score it mistakes noise and compression artifacts for detail: heavy noise can
+  score many times a clean frame. Read it only alongside a reference metric, never as quality on its own.
 - Compare methods only on the same number of images.
 
 ## Tracking

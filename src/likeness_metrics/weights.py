@@ -234,7 +234,15 @@ def fetch(name: str, *, accept_licence: bool = False, allow_unpinned: bool = Fal
         raise ValueError(f"{name} has no pinned checksum yet; fetch with allow_unpinned to download and print it")
     target = _target(w)
     if target.exists():
-        return target
+        record = target.parent / "accepted.json"
+        recorded = json.loads(record.read_text()).get("sha256") if record.exists() else None
+        if recorded and (w.sha256 is None or recorded.startswith(w.sha256)):
+            return target
+        # no acceptance record, or the pin changed: the file is unverified, so fetch it afresh
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
     target.parent.mkdir(parents=True, exist_ok=True)
     download = target.parent / w.filename
     part = download.with_name(download.name + ".part")

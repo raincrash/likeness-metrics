@@ -129,6 +129,10 @@ def table(reports: list[Report], metrics: list[str] | None = None, *, fmt: str =
         raise ValueError(f"fmt must be 'markdown' or 'latex', not {fmt!r}")
     _same_protocol(reports)
     metrics = metrics or list(reports[0].directions)
+    unknown = [m for m in metrics if all(m not in r.directions for r in reports)]
+    if unknown:
+        raise ValueError(f"not in the reports: {', '.join(map(repr, unknown))}; "
+                         f"metrics: {sorted(reports[0].directions)}")
     arrow = ({"higher": "↑", "lower": "↓"} if fmt == "markdown"
              else {"higher": r"$\uparrow$", "lower": r"$\downarrow$"})
     name = _tex if fmt == "latex" else str
@@ -140,14 +144,20 @@ def table(reports: list[Report], metrics: list[str] | None = None, *, fmt: str =
         pick = {"higher": max, "lower": min}.get(reports[0].directions.get(m, ""))
         best[m] = pick(means) if pick and len(means) > 1 else None
 
+    def fnum(v: float) -> str:
+        text = f"{v:.{digits}f}"
+        if v != 0 and float(text) == 0:  # too small for the fixed format: fall back to significant digits
+            return f"{v:.{digits}g}"
+        return text
+
     def cell(r: Report, m: str) -> str:
         v = _value(r, m)
         if v is None:
             return "–"
-        text = f"{v:.{digits}f}"
+        text = fnum(v)
         if ci and m in r.summary:
             s = r.summary[m]
-            text += (" ± " if fmt == "markdown" else r" $\pm$ ") + f"{(s.ci[1] - s.ci[0]) / 2:.{digits}f}"
+            text += (" ± " if fmt == "markdown" else r" $\pm$ ") + fnum((s.ci[1] - s.ci[0]) / 2)
         if best[m] is not None and v == best[m]:
             text = f"**{text}**" if fmt == "markdown" else rf"\textbf{{{text}}}"
         return text

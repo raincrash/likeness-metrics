@@ -203,8 +203,10 @@ def icp(source, target_vertices, target_faces=None, *, init: Similarity | None =
     for _ in range(iterations):
         moved = t.apply(src)
         if target_faces is None:
-            nearest = torch.cdist(moved, tv).min(dim=1)
-            d, match = nearest.values, tv[nearest.indices]
+            rows = max(1, _PAIRS_PER_CHUNK // max(tv.shape[0], 1))
+            mins = [torch.cdist(moved[i:i + rows], tv).min(dim=1) for i in range(0, moved.shape[0], rows)]
+            d = torch.cat([m.values for m in mins])
+            match = tv[torch.cat([m.indices for m in mins])]
             keep = _trimmed(d, trim)
             step = umeyama(moved[keep], match[keep], scale=scale)
         else:

@@ -47,6 +47,9 @@ class Protocol(ABC):
             raise TypeError(f"{self.id} has no parameters {sorted(unknown)}; it takes {sorted(self.defaults)}")
         self.params = {**self.defaults, **{k: _coerce(self.id, k, v, self.defaults[k]) for k, v in params.items()}}
         self.device = device or "cpu"
+        for attr in ("metrics", "set_metrics"):  # class-level dicts: copy so mutation can't leak across protocols
+            if hasattr(self, attr):
+                setattr(self, attr, dict(getattr(self, attr)))
 
     @property
     def id(self) -> str:

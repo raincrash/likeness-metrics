@@ -19,6 +19,9 @@ import torch
 
 from ._tensor import astensor
 
+#: Crops per forward pass of a judge network: a whole clip in one batch runs out of memory on long videos.
+_BATCH = 16
+
 
 def cosine(a, b) -> torch.Tensor:
     """Cosine similarity of embeddings ``(..., D)``, broadcast: many frames ``(N, D)`` against one reference
@@ -78,7 +81,8 @@ def embed(images, keypoints_5=None, tracker=None, alignment: str = "arcface") ->
             raise ValueError(f"no face found in images {missing}")
         keypoints_5 = torch.stack(found)
     k = astensor(keypoints_5, device=x.device, dtype=x.dtype)
-    return embed_crops(crops(x, k.reshape(-1, 5, 2), alignment))
+    cr = crops(x, k.reshape(-1, 5, 2), alignment)
+    return torch.cat([embed_crops(cr[i:i + _BATCH]) for i in range(0, cr.shape[0], _BATCH)])
 
 
 def keypoints_3dmm(images, tracker=None) -> list[torch.Tensor | None]:
@@ -110,7 +114,7 @@ def coefficients_3dmm(images, keypoints_5=None, tracker=None) -> torch.Tensor:
         keypoints_5 = torch.stack(found)
     k = astensor(keypoints_5, device=x.device, dtype=x.dtype).reshape(-1, 5, 2)
     crops = torch.stack([align(im, kp) for im, kp in zip(x, k, strict=True)])
-    return coefficients(crops)
+    return torch.cat([coefficients(crops[i:i + _BATCH]) for i in range(0, crops.shape[0], _BATCH)])
 
 
 def embed_3dmm(images, keypoints_5=None, tracker=None) -> torch.Tensor:

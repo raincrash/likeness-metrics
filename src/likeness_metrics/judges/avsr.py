@@ -204,6 +204,8 @@ def load(device: torch.device, dtype: torch.dtype) -> VisualEncoder:
 def points(landmarks, scheme: str = "68") -> torch.Tensor:
     """The points the crop needs, ``(..., 10, 2)``: the 8 ``STABLE`` points, the lips' mean (68-point 48-67) and
     the whole face's mean, from 68-point (``scheme="68"``, as the reference) or MediaPipe landmarks."""
+    if scheme not in ("68", "mediapipe"):
+        raise ValueError(f'scheme must be "68" or "mediapipe", got {scheme!r}')
     lm = astensor(landmarks)[..., :2]
     stable, lips = (STABLE, list(range(48, 68))) if scheme == "68" else (MEDIAPIPE_STABLE, MEDIAPIPE_LIPS)
     return torch.cat([lm[..., list(stable), :], lm[..., lips, :].mean(-2, keepdim=True),
@@ -252,11 +254,11 @@ def mouth_crops(frames, pts) -> torch.Tensor:
         warped = F.grid_sample(frames[i].permute(2, 0, 1)[None], grid.view(1, CANVAS, CANVAS, 2),
                                mode="bilinear", padding_mode="zeros", align_corners=False)[0]
         cx, cy = fit.apply(smooth[8:9])[0].tolist()  # the lips' centre in the canvas
-        y0, y1 = (round(min(max(v, 0), CANVAS)) for v in (cy - PATCH // 2, cy + PATCH // 2))
-        x0, x1 = (round(min(max(v, 0), CANVAS)) for v in (cx - PATCH // 2, cx + PATCH // 2))
-        patch = warped[:, y0:y1, x0:x1]
-        top, left = round((patch.shape[1] - CROP) / 2), round((patch.shape[2] - CROP) / 2)  # CenterCrop
-        patch = patch[:, top:top + CROP, left:left + CROP]
+        half = PATCH // 2  # clamp the centre, not the corners: the patch must stay PATCH x PATCH
+        cx, cy = min(max(cx, half), CANVAS - half), min(max(cy, half), CANVAS - half)
+        y0, x0 = round(cy - half), round(cx - half)
+        c = (PATCH - CROP) // 2  # CenterCrop
+        patch = warped[:, y0 + c:y0 + c + CROP, x0 + c:x0 + c + CROP]
         grey = 0.2989 * patch[0] + 0.587 * patch[1] + 0.114 * patch[2]  # torchvision's Grayscale
         out.append((grey - MEAN) / STD)
     return torch.stack(out)[:, None]

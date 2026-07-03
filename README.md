@@ -26,7 +26,7 @@ implementation.
 - **Everything in one place.** Appearance, identity, expression, pose, gaze, lip sync, motion, temporal
   stability, 3D, realism, tracking and speed, behind one API and one report format.
 - **Numbers that match the originals.** Each learned metric runs the original network with the original
-  weights and preprocessing, and is tested against its reference code, from bit-exact to within 1e-5
+  weights and preprocessing, and is tested against its reference code, from bit-exact to within 1e-4
   ([PARITY.md](docs/PARITY.md)). Where a paper published no code, the definition is written down and tested.
 - **Real gains, not noise.** Per-frame scores, a confidence interval on every average, and a paired test when
   you compare two models or two versions of one.
@@ -34,49 +34,86 @@ implementation.
 - **Your data, as it is.** Point it at folders of renders and get a JSON report and a table, on CPU, CUDA or
   Apple silicon. Model weights download from their original sources, under their own licences; none are bundled.
 
-**Contents:** [How it works](#how-it-works-one-avatar-evaluated) · [Metrics](#metrics) · [Which metrics for which task](#which-metrics-for-which-task) ·
-[Install](#install) · [Quick start](#quick-start) · [Command line](#command-line) ·
-[Inputs and conventions](#inputs-and-conventions) · [Weights and licences](#weights-and-licences) ·
-[Documentation](#documentation)
+**Contents:** [Install](#install) · [Quick start](#quick-start) · [Which metrics, when](#which-metrics-when) ·
+[Which metrics for which task](#which-metrics-for-which-task) · [One avatar, evaluated](#how-it-works-one-avatar-evaluated) ·
+[Command line](#command-line) · [Inputs and conventions](#inputs-and-conventions) ·
+[Weights and licences](#weights-and-licences) · [Documentation](#documentation)
 
-## How it works: one avatar, evaluated
+## Install
 
-Every metric answers one question by comparing what an avatar produces with something: the real frame it
-should reproduce, a photo of the person, the audio, a set of real footage, or nothing at all. Below, a real
-avatar goes through it: a 3D Gaussian head avatar ([likeness-splat](https://github.com/raincrash/likeness-splat))
-trained on the first 1,110 frames of INSTA `person_0004`, rendered at the 350 frames it never saw, after 30k
-and 60k training steps. Every number comes from this library.
+From this repository (it is not on PyPI):
 
-<p align="center">
-  <img src="docs/images/avatar-1.jpg" width="100%" alt="The avatar against the held-out real frames: LPIPS per region over time with the worst mouth frame, ArcFace similarity to a photo for real and avatar frames, the frame where the avatar's expression differs most, and LipScore against the real video" />
-</p>
-<p align="center"><sub><b>Does it look and act like the person?</b> Pose follows the real frames within 1.6° and
-identity almost matches the real frames' own score (0.78 against 0.80). The mouth is the weakest region (LPIPS
-0.19 against 0.14 for the whole face), and a lip reader finds its mouth further from the real speech than the
-real video played half a second late.</sub></p>
+```bash
+pip install "likeness-metrics[mediapipe] @ git+https://github.com/raincrash/likeness-metrics"
+```
 
-<p align="center">
-  <img src="docs/images/avatar-2.jpg" width="100%" alt="Temporal slit-scans of real and avatar video with flicker and tLP, eye openness and head yaw over time for real and avatar, 3D landmark error per point, and FID, KID, CMMD and CPBD for real and avatar frames" />
-</p>
-<p align="center"><sub><b>Does it hold up over time, in 3D, and as a whole?</b> Head motion and flicker match
-the real video, but the avatar never blinks where the person blinks three times. Its frames are blurrier (CPBD
-0.26 against 0.41) and, as a set, twice as far from real footage (FID 35 against 18).</sub></p>
+The core needs only PyTorch, numpy and Pillow. Extras add what some metrics need:
 
-## Metrics
+| Extra | Adds | Needed for |
+|---|---|---|
+| `mediapipe` | MediaPipe Tasks | anything that finds faces or hands itself: control, crops, regions from images, dynamics, LipScore, AVS |
+| `arcface` | onnx | the one-time conversion of ArcFace's ONNX file (CSIM) |
+| `flow` | torchvision | RAFT optical flow (flicker) |
+| `sharpness` | scikit-image | CPBD |
 
-| Question | Metrics |
-|---|---|
-| [Does it reproduce the real frame?](docs/METRICS.md#appearance) | PSNR, SSIM (and its map), MS-SSIM, LPIPS (alex, vgg), DISTS, L1, MSE, each per region (face, mouth, mouth interior, eyes); oral LPIPS |
-| [Is it still the same person?](docs/METRICS.md#identity) | CSIM (four face alignments), 3DMM identity similarity, identity drift over time, identity across views |
-| [Does it follow the driver?](docs/METRICS.md#control) | AED (expression), APD (pose), AGD (gaze), AKD (keypoints), landmark adherence |
-| [Does the mouth match the speech?](docs/METRICS.md#speech) | LSE-D, LSE-C, AV offset, LMD, LipScore, AVS_u, AVS_m, AVS_v; for 3D faces LVE, FDD |
-| [Does it hold up in motion?](docs/METRICS.md#temporal) | jitter, flicker, tLP, FVD |
-| [Does it move like a person?](docs/METRICS.md#motion-dynamics) | head, lip, eyebrow and hand speed and acceleration; blink rate and duration; head-pose diversity |
-| [Is the 3D right?](docs/METRICS.md#geometry) | scan-to-mesh (NoW-style), per-region scan error, point-to-surface, vertex-to-vertex, chamfer, F-score, normal consistency, depth AbsRel / RMSE / δ, normal angular error, multi-view consistency |
-| [Does it look real?](docs/METRICS.md#realism) | FID, KID, CMMD, E-FID (expressions), CPBD (sharpness) |
-| [Is the capture right?](docs/METRICS.md#tracking) | NME (interocular or box, per region), AUC, failure rate, reprojection error, pose and expression jitter |
-| [Can it be used?](docs/METRICS.md#efficiency) | latency (mean, p50, p95), FPS, peak memory, parameters, size on disk |
-| [How sure is the number?](docs/METRICS.md#statistics) | bootstrap confidence interval on every mean, paired bootstrap test between two methods |
+Then fetch the weights for the metrics you use (PSNR, SSIM, L1, landmarks, geometry and statistics need none).
+Each fetch shows the licence and asks first:
+
+```bash
+likeness-metrics weights list
+likeness-metrics weights fetch vgg16 lpips-vgg dists mediapipe-face-landmarker
+```
+
+## Quick start
+
+```python
+import likeness_metrics as lm
+
+lm.appearance.lpips(render, photo, mask=face)                          # perceptual error inside the face
+lm.identity.csim(lm.identity.embed(render), lm.identity.embed(photo))  # still the same person?
+lm.speech.sync(lm.speech.crop_faces(frames), *lm.speech.read_wav("clip.wav"))  # lip sync
+lm.paired_bootstrap(mine, baseline)                                    # is the improvement real?
+```
+
+Images are `(N, H, W, 3)` tensors in [0, 1]. Every metric states its direction (↑ higher is better, ↓ lower
+is better) in the tables below and records it in reports, so tables bold the right method automatically.
+
+## Which metrics, when
+
+Every metric answers one question by comparing the avatar's output with something — and what you *have* to
+compare against decides what you can report. Start from the question, check what it needs:
+
+| Question | Needs | Metrics |
+|---|---|---|
+| [Does it reproduce the real frame?](docs/METRICS.md#appearance) | paired real frames | PSNR, SSIM (and its map), MS-SSIM, LPIPS (alex, vgg), DISTS, L1, MSE, each per region (face, mouth, mouth interior, eyes); oral LPIPS |
+| [Is it still the same person?](docs/METRICS.md#identity) | any photo of the person | CSIM (four face alignments), 3DMM identity similarity, identity drift over time, identity across views |
+| [Does it follow the driver?](docs/METRICS.md#control) | the driving frames | AED (expression), APD (pose), AGD (gaze), AKD (keypoints), landmark adherence |
+| [Does the mouth match the speech?](docs/METRICS.md#speech) | the audio (± real video) | LSE-D, LSE-C, AV offset, LMD, LipScore, AVS_u, AVS_m, AVS_v; for 3D faces LVE, FDD |
+| [Does it hold up in motion?](docs/METRICS.md#temporal) | the sequence itself (± real video) | jitter, flicker, tLP, FVD |
+| [Does it move like a person?](docs/METRICS.md#motion-dynamics) | real footage to compare with | head, lip, eyebrow and hand speed and acceleration; blink rate and duration; head-pose diversity |
+| [Is the 3D right?](docs/METRICS.md#geometry) | a scan, mesh or depth | scan-to-mesh (NoW-style), per-region scan error, point-to-surface, vertex-to-vertex, chamfer, F-score, normal consistency, depth AbsRel / RMSE / δ, normal angular error, multi-view consistency |
+| [Does it look real?](docs/METRICS.md#realism) | an unpaired set of real images | FID, KID, CMMD, E-FID (expressions), CPBD (sharpness; needs nothing) |
+| [Is the capture right?](docs/METRICS.md#tracking) | annotated landmarks | NME (interocular or box, per region), AUC, failure rate, reprojection error, pose and expression jitter |
+| [Can it be used?](docs/METRICS.md#efficiency) | nothing | latency (mean, p50, p95), FPS, peak memory, parameters, size on disk |
+| [How sure is the number?](docs/METRICS.md#statistics) | per-sample scores | bootstrap confidence interval on every mean, paired bootstrap test between two methods |
+
+Rules of thumb, learned the hard way:
+
+- **Have paired ground truth?** Lead with LPIPS and the per-region scores (the mouth interior and eyes are
+  where avatars fail); PSNR and SSIM alone reward blur. Add DISTS when outputs are sharp but not pixel-aligned.
+- **No ground truth** (cross-reenactment, generation)? Pixel metrics are meaningless: use identity (CSIM),
+  control (AED, APD, AGD, AKD) against the driver, and set-level realism (FID, KID, CMMD, E-FID) against real
+  footage. Prefer KID at the few hundred images of a typical test set; FID is biased there.
+- **Audio-driven?** Frame metrics miss lip sync entirely — a clip half a second late scores the same. Add
+  LSE-D/LSE-C, LipScore or AVS, plus blinks and head-pose diversity to catch frozen or timer-driven motion.
+- **Per-frame perfection isn't enough.** A method can win every frame metric and still flicker or jitter;
+  report at least one temporal metric on any video.
+- **Always say which variant.** LPIPS alex vs vgg, the CSIM face alignment, the FID resize: each moves numbers
+  more than many method differences. Reports record them; keep them fixed across methods.
+- **Never compare means alone.** Test sets are small; use the paired test (`compare`) before claiming a win.
+
+The full catalogue — every function, what it compares against and its direction — is folded below; exact
+definitions and pitfalls are in [METRICS.md](docs/METRICS.md).
 
 <details>
 <summary><b>Every metric: what it compares against and the function that computes it</b></summary>
@@ -127,9 +164,10 @@ the real video, but the avatar never blinks where the person blinks three times.
 
 </details>
 
-What each one measures, its exact definition and its pitfalls: [METRICS.md](docs/METRICS.md).
-
 ## Which metrics for which task
+
+Each protocol fixes the metric set, every parameter and the data layout for one task, so numbers are
+comparable across methods and papers; details in [PROTOCOLS.md](docs/PROTOCOLS.md).
 
 | Task | Protocol (one command) | It reports | Worth adding (functions) |
 |---|---|---|---|
@@ -142,45 +180,27 @@ What each one measures, its exact definition and its pitfalls: [METRICS.md](docs
 | Face tracking and capture | | | NME per region, AUC, failure rate, reprojection error, jitter |
 | Real-time avatars | | | latency, FPS, peak memory, model size |
 
-Protocols, data layouts and reports: [PROTOCOLS.md](docs/PROTOCOLS.md).
+## How it works: one avatar, evaluated
 
-## Install
+A real avatar through the library: a 3D Gaussian head avatar
+([likeness-splat](https://github.com/raincrash/likeness-splat)) trained on the first 1,110 frames of INSTA
+`person_0004`, rendered at the 350 frames it never saw, after 30k and 60k training steps. Every number comes
+from this library.
 
-From this repository (it is not on PyPI):
+<p align="center">
+  <img src="docs/images/avatar-1.jpg" width="100%" alt="The avatar against the held-out real frames: LPIPS per region over time with the worst mouth frame, ArcFace similarity to a photo for real and avatar frames, the frame where the avatar's expression differs most, and LipScore against the real video" />
+</p>
+<p align="center"><sub><b>Does it look and act like the person?</b> Pose follows the real frames within 1.6° and
+identity almost matches the real frames' own score (0.78 against 0.80). The mouth is the weakest region (LPIPS
+0.19 against 0.14 for the whole face), and a lip reader finds its mouth further from the real speech than the
+real video played half a second late.</sub></p>
 
-```bash
-pip install "likeness-metrics[mediapipe] @ git+https://github.com/raincrash/likeness-metrics"
-```
-
-The core needs only PyTorch, numpy and Pillow. Extras add what some metrics need:
-
-| Extra | Adds | Needed for |
-|---|---|---|
-| `mediapipe` | MediaPipe Tasks | anything that finds faces or hands itself: control, crops, regions from images, dynamics, LipScore, AVS |
-| `arcface` | onnx | the one-time conversion of ArcFace's ONNX file (CSIM) |
-| `flow` | torchvision | RAFT optical flow (flicker) |
-| `sharpness` | scikit-image | CPBD |
-
-Then fetch the weights for the metrics you use. Each fetch shows the licence and asks first:
-
-```bash
-likeness-metrics weights list
-likeness-metrics weights fetch vgg16 lpips-vgg dists mediapipe-face-landmarker
-```
-
-## Quick start
-
-```python
-import likeness_metrics as lm
-
-lm.appearance.lpips(render, photo, mask=face)                          # perceptual error inside the face
-lm.identity.csim(lm.identity.embed(render), lm.identity.embed(photo))  # still the same person?
-lm.speech.sync(lm.speech.crop_faces(frames), *lm.speech.read_wav("clip.wav"))  # lip sync
-lm.paired_bootstrap(mine, baseline)                                    # is the improvement real?
-```
-
-Images are `(N, H, W, 3)` tensors in [0, 1]. Every function is listed above and explained in
-[METRICS.md](docs/METRICS.md).
+<p align="center">
+  <img src="docs/images/avatar-2.jpg" width="100%" alt="Temporal slit-scans of real and avatar video with flicker and tLP, eye openness and head yaw over time for real and avatar, 3D landmark error per point, and FID, KID, CMMD and CPBD for real and avatar frames" />
+</p>
+<p align="center"><sub><b>Does it hold up over time, in 3D, and as a whole?</b> Head motion and flicker match
+the real video, but the avatar never blinks where the person blinks three times. Its frames are blurrier (CPBD
+0.26 against 0.41) and, as a set, twice as far from real footage (FID 35 against 18).</sub></p>
 
 ## Command line
 

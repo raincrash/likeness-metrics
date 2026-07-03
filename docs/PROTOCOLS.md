@@ -80,6 +80,7 @@ shows in the report's hash; a report never mixes settings silently.
 
 | Field | Contents |
 |---|---|
+| `schema` | the report format's version (currently 1); `load` refuses other versions |
 | `protocol`, `protocol_hash`, `params` | what was measured, exactly |
 | `method` | the name tables use |
 | `sample_ids`, `samples` | every sample's score per metric; `null` where a metric doesn't apply (mouth interior with the mouth closed, no face found) |

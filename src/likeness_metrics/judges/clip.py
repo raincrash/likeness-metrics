@@ -73,15 +73,12 @@ class VisionTransformer(nn.Module):
 
 
 def preprocess(images: torch.Tensor, resolution: int = 336) -> torch.Tensor:
-    """``(N, H, W, 3)`` in [0, 1] -> normalised NCHW at ``resolution``, as CMMD's reference does: centre crop to
-    the largest square, then an antialiased bicubic resize (the reference uses PIL's; torch's antialiased
-    bicubic is designed to match it closely, not bit for bit)."""
+    """``(N, H, W, 3)`` in [0, 1] -> normalised NCHW at ``resolution``, as CMMD's reference does: a bicubic
+    resize straight to ``resolution`` x ``resolution`` with no crop, so a non-square image is stretched, exactly
+    as ``google-research/cmmd`` resizes (its ``jax.image.resize``; torch's antialiased bicubic is designed to
+    match closely, not bit for bit), then CLIP normalisation."""
     x = images.permute(0, 3, 1, 2)
-    h, w = x.shape[-2:]
-    side = min(h, w)
-    top, left = (h - side) // 2, (w - side) // 2
-    x = x[..., top:top + side, left:left + side]
-    if side != resolution:
+    if x.shape[-2:] != (resolution, resolution):
         x = F.interpolate(x, size=(resolution, resolution), mode="bicubic", align_corners=False, antialias=True)
     mean = torch.tensor(MEAN, dtype=x.dtype, device=x.device).view(1, 3, 1, 1)
     std = torch.tensor(STD, dtype=x.dtype, device=x.device).view(1, 3, 1, 1)

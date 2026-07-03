@@ -68,8 +68,9 @@ def main(argv: list[str] | None = None) -> None:
         return _run(args)
     try:
         _run(args)
-    except (ValueError, TypeError, KeyError, FileNotFoundError) as e:  # user errors: one line, no traceback
-        sys.exit(f"error: {e}  (--debug shows the traceback)")
+    except (ValueError, TypeError, KeyError, OSError) as e:  # user errors: one line, no traceback
+        msg = e.args[0] if isinstance(e, KeyError) and e.args else e  # str(KeyError) keeps repr quotes
+        sys.exit(f"error: {msg}  (--debug shows the traceback)")
 
 
 def _run(args) -> None:
@@ -88,8 +89,13 @@ def _run(args) -> None:
                     ci=not args.no_ci))
     else:
         a, b = Report.load(args.a), Report.load(args.b)
+        warned = False
         for m in args.metrics or [m for m in a.summary if m in b.summary]:
             r = compare(a, b, m)
+            if r.n < 10 and not warned:
+                print(f"warning: only {r.n} paired samples; bootstrap p-values and intervals are unreliable "
+                      "below ~10", file=sys.stderr)
+                warned = True
             verdict = ""
             if r.ci[0] > 0 or r.ci[1] < 0:  # only when the interval excludes no difference
                 better = {"higher": r.delta > 0, "lower": r.delta < 0}.get(a.directions.get(m, ""))
@@ -146,7 +152,7 @@ def _weights(args) -> None:
         try:
             p = weights.fetch(name, accept_licence=accept, allow_unpinned=args.allow_unpinned, source=args.source)
         except (KeyError, PermissionError, ValueError) as e:
-            sys.exit(str(e))
+            sys.exit(str(e.args[0]) if isinstance(e, KeyError) and e.args else str(e))
         print(f"{name}: {p}")
         if w and w.sha256 is None:
             sha = json.loads((p.parent / "accepted.json").read_text())["sha256"]

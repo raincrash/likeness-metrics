@@ -127,3 +127,12 @@ def test_dists_matches_the_authors_package(monkeypatch):
     np.testing.assert_allclose(got.numpy(), ref(a, b).detach().numpy(), atol=1e-12)
     assert appearance.dists(a.permute(0, 2, 3, 1), a.permute(0, 2, 3, 1)).abs().max() < 1e-12
     judge.load.cache_clear()
+
+
+def test_ssim_scores_long_clips_in_blocks_identically():
+    """Clips longer than the SSIM block size are scored in chunks; the values must not depend on it."""
+    x = torch.tensor(rng.random((70, 24, 24, 3)))
+    y = torch.tensor(np.clip(rng.random((70, 24, 24, 3)), 0, 1))
+    whole = appearance.ssim(x, y)
+    parts = torch.cat([appearance.ssim(x[:20], y[:20]), appearance.ssim(x[20:], y[20:])])
+    assert whole.shape == (70,) and torch.allclose(whole, parts)

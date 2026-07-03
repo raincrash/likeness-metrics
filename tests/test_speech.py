@@ -278,6 +278,28 @@ def test_avhubert_attention_is_standard_multihead():
                                atol=1e-12)
 
 
+def test_logfbank_matches_python_speech_features():
+    psf = pytest.importorskip("python_speech_features")
+    from likeness_metrics.judges.syncnet import logfbank
+    sig = rng.normal(0, 3000, 16000 + 123).astype(np.int16)
+    sig[:500] = 0
+    np.testing.assert_allclose(logfbank(torch.from_numpy(sig.astype(np.float64))).numpy(),
+                               psf.logfbank(sig, samplerate=16000), atol=1e-13)
+
+
+def test_avsr_mouth_crops_stay_88px_at_the_border():
+    """A lip centre near the canvas edge must still give a full 88 x 88 crop (the centre is clamped, as the
+    reference's); corner-clamping used to return truncated patches that scored silently."""
+    from likeness_metrics.judges import avsr
+    frames = torch.rand(3, 256, 256, 3, dtype=torch.float64)
+    pts = torch.cat([avsr.MEAN_FACE.double(), torch.tensor([[2.0, 2.0], [128.0, 128.0]], dtype=torch.float64)])
+    crops = avsr.mouth_crops(frames, pts.expand(3, 10, 2))
+    assert crops.shape == (3, 1, 88, 88)
+    assert torch.isfinite(crops).all()
+    with pytest.raises(ValueError, match="scheme"):
+        avsr.points(torch.zeros(1, 68, 2), scheme="Mediapipe")
+
+
 def test_avhubert_audio_features_follow_its_dataset():
     """``hubert_dataset.load_feature``: logfbank, 4 frames stacked (zero-padded), cut or padded to the video,
     then a layer norm per frame."""

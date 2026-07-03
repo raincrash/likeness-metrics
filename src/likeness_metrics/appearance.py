@@ -27,6 +27,11 @@ def _images(pred, gt) -> tuple[torch.Tensor, torch.Tensor]:
     return p, g
 
 
+#: Frames per forward pass or SSIM block: a whole clip in one batch runs out of memory on long videos.
+_JUDGE_BATCH = 16
+_SSIM_BATCH = 32
+
+
 def psnr(pred, gt, mask=None, data_range: float = 1.0, max_db: float | None = None) -> torch.Tensor:
     """Peak signal-to-noise ratio in dB, over all pixels or the masked ones (every channel of a masked pixel).
 
@@ -54,6 +59,20 @@ def _gaussian_blur(x: torch.Tensor, sigma: float, truncate: float = 3.5) -> torc
     return F.conv2d(x, k.view(1, 1, 1, -1))
 
 
+def _ssim_map_block(p: torch.Tensor, g: torch.Tensor, data_range: float, sigma: float) -> torch.Tensor:
+    n, h, w, c = p.shape
+    c1, c2 = (0.01 * data_range) ** 2, (0.03 * data_range) ** 2
+
+    def planes(x: torch.Tensor) -> torch.Tensor:  # (N, H, W, C) -> (N * C, 1, H, W)
+        return x.movedim(-1, -3).reshape(-1, 1, h, w)
+
+    stats = _gaussian_blur(torch.cat([planes(x) for x in (p, g, p * p, g * g, p * g)]), sigma)
+    mu_p, mu_g, pp, gg, pg = stats.chunk(5)
+    var_p, var_g, cov = pp - mu_p**2, gg - mu_g**2, pg - mu_p * mu_g
+    s = ((2 * mu_p * mu_g + c1) * (2 * cov + c2)) / ((mu_p**2 + mu_g**2 + c1) * (var_p + var_g + c2))
+    return s.reshape(n, c, h, w).mean(dim=-3)
+
+
 def ssim_map(pred, gt, data_range: float = 1.0, sigma: float = 1.5) -> torch.Tensor:
     """Per-pixel SSIM ``(..., H, W)``, averaged over channels.
 
@@ -63,16 +82,10 @@ def ssim_map(pred, gt, data_range: float = 1.0, sigma: float = 1.5) -> torch.Ten
     """
     p, g = _images(pred, gt)
     *lead, h, w, c = p.shape
-    c1, c2 = (0.01 * data_range) ** 2, (0.03 * data_range) ** 2
-
-    def planes(x: torch.Tensor) -> torch.Tensor:  # (..., H, W, C) -> (N * C, 1, H, W)
-        return x.movedim(-1, -3).reshape(-1, 1, h, w)
-
-    stats = _gaussian_blur(torch.cat([planes(x) for x in (p, g, p * p, g * g, p * g)]), sigma)
-    mu_p, mu_g, pp, gg, pg = stats.chunk(5)
-    var_p, var_g, cov = pp - mu_p**2, gg - mu_g**2, pg - mu_p * mu_g
-    s = ((2 * mu_p * mu_g + c1) * (2 * cov + c2)) / ((mu_p**2 + mu_g**2 + c1) * (var_p + var_g + c2))
-    return s.reshape(*lead, c, h, w).mean(dim=-3)
+    fp, fg = p.reshape(-1, h, w, c), g.reshape(-1, h, w, c)
+    s = torch.cat([_ssim_map_block(fp[i:i + _SSIM_BATCH], fg[i:i + _SSIM_BATCH], data_range, sigma)
+                   for i in range(0, fp.shape[0], _SSIM_BATCH)])
+    return s.reshape(*lead, h, w)
 
 
 def ssim(pred, gt, mask=None, data_range: float = 1.0, sigma: float = 1.5) -> torch.Tensor:
@@ -131,10 +144,14 @@ def lpips(pred, gt, mask=None, net: str = "alex", data_range: float = 1.0) -> to
     def nchw(x: torch.Tensor) -> torch.Tensor:
         return (x * (2 / data_range) - 1).reshape(-1, h, w, 3).permute(0, 3, 1, 2)
 
+    a, b = nchw(p), nchw(g)
     if mask is None:
-        return model(nchw(p), nchw(g)).reshape(lead)
+        out = torch.cat([model(a[i:i + _JUDGE_BATCH], b[i:i + _JUDGE_BATCH])
+                         for i in range(0, a.shape[0], _JUDGE_BATCH)])
+        return out.reshape(lead)
     m = _mask(mask, p)
-    d = model(nchw(p), nchw(g), spatial=True).reshape(*lead, h, w)
+    d = torch.cat([model(a[i:i + _JUDGE_BATCH], b[i:i + _JUDGE_BATCH], spatial=True)
+                   for i in range(0, a.shape[0], _JUDGE_BATCH)]).reshape(*lead, h, w)
     return (d * m).sum(dim=(-2, -1)) / m.sum(dim=(-2, -1))
 
 
@@ -154,7 +171,15 @@ def ms_ssim(pred, gt, data_range: float = 1.0) -> torch.Tensor:
     *lead, h, w, c = p.shape
     if min(h, w) <= 160:
         raise ValueError(f"MS-SSIM needs images larger than 160 pixels on each side, got {h} x {w}")
-    x, y = (t.reshape(-1, h, w, c).permute(0, 3, 1, 2).reshape(-1, 1, h, w) for t in (p, g))
+    fp, fg = p.reshape(-1, h, w, c), g.reshape(-1, h, w, c)
+    out = torch.cat([_ms_ssim_block(fp[i:i + _SSIM_BATCH], fg[i:i + _SSIM_BATCH], data_range)
+                     for i in range(0, fp.shape[0], _SSIM_BATCH)])
+    return out.reshape(lead)
+
+
+def _ms_ssim_block(p: torch.Tensor, g: torch.Tensor, data_range: float) -> torch.Tensor:
+    n, h, w, c = p.shape
+    x, y = (t.permute(0, 3, 1, 2).reshape(-1, 1, h, w) for t in (p, g))
     t = torch.arange(11, dtype=p.dtype, device=p.device) - 5
     k = torch.exp(-(t**2) / (2 * 1.5**2))
     k = k / k.sum()
@@ -176,7 +201,7 @@ def ms_ssim(pred, gt, data_range: float = 1.0) -> torch.Tensor:
             terms.append((((2 * mx * my + c1) / (mx**2 + my**2 + c1)) * cs).flatten(1).mean(-1).clamp_min(0))
     wts = torch.tensor(MS_SSIM_WEIGHTS, dtype=p.dtype, device=p.device)
     out = torch.prod(torch.stack(terms) ** wts[:, None], dim=0)  # (N * C,)
-    return out.view(-1, c).mean(-1).reshape(lead)
+    return out.view(n, c).mean(-1)
 
 
 def dists(pred, gt, data_range: float = 1.0) -> torch.Tensor:
@@ -191,7 +216,10 @@ def dists(pred, gt, data_range: float = 1.0) -> torch.Tensor:
         raise ValueError(f"DISTS needs RGB images, got {c} channels")
     model = load(p.device, p.dtype)
     nchw = lambda x: (x / data_range).reshape(-1, h, w, 3).permute(0, 3, 1, 2)  # noqa: E731
-    return model(nchw(p), nchw(g)).reshape(lead)
+    a, b = nchw(p), nchw(g)
+    out = torch.cat([model(a[i:i + _JUDGE_BATCH], b[i:i + _JUDGE_BATCH])
+                     for i in range(0, a.shape[0], _JUDGE_BATCH)])
+    return out.reshape(lead)
 
 
 #: Resolution the oral box is resampled to before LPIPS, so the score doesn't depend on the video's resolution.
