@@ -57,7 +57,8 @@ The core needs only PyTorch, numpy and Pillow. Extras add what some metrics need
 | `sharpness` | scikit-image | CPBD |
 
 Then fetch the weights for the metrics you use (PSNR, SSIM, L1, landmarks, geometry and statistics need none).
-Each fetch shows the licence and asks first:
+Each fetch shows the licence and asks first — several judges are **research-only**
+([Weights and licences](#weights-and-licences)):
 
 ```bash
 likeness-metrics weights list
